@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bindings, DOCS_URL, get, getApiKey, send, setApiKey } from "@/lib/api";
+import { Bindings, DOCS_URL, apiBase, get, getApiKey, send, setApiBase, setApiKey } from "@/lib/api";
 import { ConfirmButton, CopyButton, btn, tall } from "@/components/controls";
 import { useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
@@ -79,6 +79,8 @@ export default function Settings() {
   const { status, s, refresh, error: apiError } = useApp();
   const [key, setKey] = useState("");
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
+  const [base, setBase] = useState("");
+  useEffect(() => setBase(apiBase()), []);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [rules, setRules] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
@@ -112,6 +114,12 @@ export default function Settings() {
         <div className="mt-4"><Button variant="ghost" disabled={test.running} onClick={() => void test.start(() => send("/api/selftest"))}>{test.running ? "Testing…" : "Run self-test"}</Button></div>
         <div className="mt-3"><ErrorBox message={test.error} /></div>
         {test.result && <pre className="mt-3 whitespace-pre-wrap text-xs">{String(test.result)}</pre>}
+        <div className="mt-6 space-y-2 border-t border-line pt-4">
+          <Field label="Backend address" hint="Where the API runs. Use this on a hosted studio: start the backend with `python -m voice_cloner up` and paste its address here (or open the link it prints). Stored in this browser only.">
+            <Input value={base} onChange={e => setBase(e.target.value)} placeholder="http://127.0.0.1:8000" />
+          </Field>
+          <div className="flex items-center gap-3"><Button variant="ghost" onClick={() => { setApiBase(base); window.location.reload(); }}>Save address</Button><span className="text-xs text-mute">Reloads the page.</span></div>
+        </div>
         <div className="mt-6 space-y-2 border-t border-line pt-4">
           <Field label="API key" hint="Only needed if the API was started with VOICE_CLONER_API_KEY. Stored in this browser; sent as a header and, for audio and downloads, in the URL.">
             <Input type="password" autoComplete="off" value={key} onChange={e => { setKey(e.target.value); setKeyMsg(null); }} />

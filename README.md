@@ -90,6 +90,17 @@ The API has **no login** and is meant for one person on `127.0.0.1`. CORS only a
 
 No GPU? `python tests/dev_stub_server.py` runs the real API on silent stand-in models, to try the interface only.
 
+## ☁️ Hosted studio + your own GPU backend
+
+The studio (`web/`) can live on Vercel, but the backend needs a GPU, so it runs on your machine or a Colab T4 and the hosted page talks to it over a tunnel.
+
+```bash
+pip install -r requirements-api.txt        # plus cloudflared on your PATH
+python -m voice_cloner up --ui https://your-studio.vercel.app
+```
+
+It starts the API, opens a Cloudflare quick tunnel, creates an API key and prints a link like `https://your-studio.vercel.app/#api=…&key=…`. Open it once: the studio saves the address and key in that browser and removes them from the address bar. You can also enter them by hand in **Settings → Backend address / API key**. In Colab, run the last cell of the notebook instead. Keep the window open; the tunnel address changes each run, and anyone with the key can use your GPU.
+
 ## 🎤 Getting the best clone
 
 | Do | Avoid |
@@ -147,6 +158,7 @@ The suite runs the whole pipeline (studio, retake, batch, live streaming, voice 
 - The MCP client configs in `docs/MCP.md` follow each vendor's published format; Windsurf, Open WebUI, Ollama and Meta are marked unverified there. ChatGPT cannot connect to a static-token server. Only a Python MCP client was run against it.
 - Without `VOICE_CLONER_API_KEY` the API refuses requests whose Host is a hostname (other than localhost) and cross-origin writes. Behind a tunnel or reverse proxy, set an API key or list the name in `VOICE_CLONER_ALLOWED_HOSTS`. With a key, it travels in the URL for audio and event streams, so it can appear in access logs.
 - MCP `audio_url` downloads from public hosts only, but a prompt-injected model could still use the URL to send data out; set `VOICE_CLONER_MCP_AUDIO_ROOTS` to restrict local files. The `agent` command asks for no confirmation before tool calls.
+- `up` was run on the CPU test stand-ins and its auth/CORS were probed locally; the Cloudflare tunnel, Colab cell and a Vercel-hosted page talking to a live backend were not run. Quick-tunnel addresses are temporary, and browsers may ask permission before an https page talks to `http://127.0.0.1`.
 - Not borrowed from Voicebox: multiple TTS engines, a multi-track stories editor, personalities, global-hotkey dictation, and the desktop app.
 
 ## 🛡️ Responsible use

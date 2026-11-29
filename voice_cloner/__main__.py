@@ -2,6 +2,7 @@
 
     python -m voice_cloner app   [--home DIR] [--share] [--port 7860]
     python -m voice_cloner api   [--host 127.0.0.1] [--port 8000]      (backend for the Next.js studio in web/)
+    python -m voice_cloner up    [--ui https://your-studio.vercel.app] [--port 8000]   (API + public tunnel + key, prints a connect link)
     python -m voice_cloner say   --voice NAME --text "..." [--lang ur|en] [--out out.wav]
     python -m voice_cloner say   --ref clip.wav --file script.txt --quality Draft
     python -m voice_cloner say   --voice NAME --text "..." --model "Urdu fine-tune" [--no-fallback]
@@ -42,6 +43,11 @@ def main(argv=None):
     b = sub.add_parser("api", help="start the HTTP API (FastAPI) used by the Next.js studio")
     b.add_argument("--host", default="127.0.0.1", help="keep 127.0.0.1: the API has no login")
     b.add_argument("--port", type=int, default=8000)
+
+    u = sub.add_parser("up", help="run the API with a public HTTPS tunnel and an API key, and print a link that opens the hosted studio connected to it")
+    u.add_argument("--port", type=int, default=8000)
+    u.add_argument("--ui", default=os.environ.get("VOICE_CLONER_UI", ""), help="address of the hosted studio, e.g. https://voice-cloner-ten.vercel.app (or $VOICE_CLONER_UI)")
+    u.add_argument("--no-tunnel", action="store_true", help="don't start cloudflared; only allow --ui and print the link for a local address")
 
     s = sub.add_parser("say", help="render a script to an audio file")
     who = s.add_mutually_exclusive_group(required=True)
@@ -102,6 +108,27 @@ def main(argv=None):
     if args.cmd in (None, "app"):
         from .app import launch
         launch(share=getattr(args, "share", False), server_name=getattr(args, "host", None), server_port=getattr(args, "port", None))
+    elif args.cmd == "up":
+        try: import uvicorn
+        except ImportError: raise SystemExit("This needs extra packages: pip install -r requirements-api.txt")
+        from . import launch
+        key = os.environ.get("VOICE_CLONER_API_KEY", "").strip() or launch.new_key()
+        os.environ["VOICE_CLONER_API_KEY"] = key
+        ui = launch.origin_of(args.ui) if args.ui else ""
+        os.environ["VOICE_CLONER_CORS"] = launch.cors_with(os.environ.get("VOICE_CLONER_CORS"), ui)
+        proc, api_url = None, f"http://127.0.0.1:{args.port}"
+        if not args.no_tunnel:
+            try: proc, api_url = launch.start_tunnel(args.port)
+            except RuntimeError as e: raise SystemExit(str(e))
+        print("\n  API address :", api_url)
+        print("  API key     :", key)
+        if ui: print("\n  Open the studio already connected to this backend:\n  ", launch.connect_link(ui, api_url, key))
+        else: print("\n  No --ui given. In the hosted studio open Settings and enter the API address and key above.")
+        print("\n  Keep this window open. Anyone with the key can use your GPU; Ctrl+C stops everything.\n")
+        from .api import app
+        try: uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        finally:
+            if proc: proc.terminate()
     elif args.cmd == "api":
         try: import uvicorn
         except ImportError: raise SystemExit("The API needs extra packages: pip install -r requirements-api.txt")

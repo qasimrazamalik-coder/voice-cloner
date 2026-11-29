@@ -1,4 +1,25 @@
-export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+const API_KEY_URL = "voice-cloner.api";
+const DEFAULT_API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+const cleanBase = (v: string) => { try { const u = new URL(v.trim()); return /^https?:$/.test(u.protocol) ? u.origin : ""; } catch { return ""; } };
+/** Where the backend is: an address saved in this browser (Settings, or a connect link) wins over the build-time default. */
+export const apiBase = (): string => {
+  if (typeof window === "undefined") return DEFAULT_API;
+  try { return cleanBase(localStorage.getItem(API_KEY_URL) ?? "") || DEFAULT_API; } catch { return DEFAULT_API; }
+};
+export const setApiBase = (v: string) => { try { const c = cleanBase(v); c ? localStorage.setItem(API_KEY_URL, c) : localStorage.removeItem(API_KEY_URL); } catch { /* private mode */ } };
+
+/** `/#api=https://…&key=…` (printed by `python -m voice_cloner up`) configures this browser once, then the fragment is removed. */
+function connectFromHash() {
+  if (typeof window === "undefined" || !window.location.hash.includes("api=")) return;
+  const q = new URLSearchParams(window.location.hash.slice(1));
+  const api = cleanBase(q.get("api") ?? "");
+  if (api) {
+    setApiBase(api);
+    const key = q.get("key"); if (key) { try { localStorage.setItem("voice-cloner.apikey", key.trim()); } catch { /* private mode */ } }
+  }
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+connectFromHash();
 
 export type ModelInfo = { label: string; id: string; langs: string[] };
 export type Status = {
@@ -53,7 +74,7 @@ const headers = (extra: Record<string, string> = {}): Record<string, string> => 
 /** A URL the browser fetches itself (audio tags, downloads, EventSource) can't send headers, so session and key ride in the query. */
 export function asset(path: string): string {
   const q = new URLSearchParams({ session: sessionId() }); const k = getApiKey(); if (k) q.set("key", k);
-  return `${API}${path}${path.includes("?") ? "&" : "?"}${q}`;
+  return `${apiBase()}${path}${path.includes("?") ? "&" : "?"}${q}`;
 }
 
 async function parse<T>(r: Response): Promise<T> {
@@ -65,10 +86,10 @@ async function parse<T>(r: Response): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export const get = <T,>(path: string) => fetch(API + path, { cache: "no-store", headers: headers() }).then(r => parse<T>(r));
+export const get = <T,>(path: string) => fetch(apiBase() + path, { cache: "no-store", headers: headers() }).then(r => parse<T>(r));
 export const send = <T,>(path: string, body?: unknown, method = "POST") =>
-  fetch(API + path, { method, headers: headers({ "Content-Type": "application/json" }), body: body === undefined ? undefined : JSON.stringify(body) }).then(r => parse<T>(r));
-export const upload = <T,>(path: string, form: FormData) => fetch(API + path, { method: "POST", headers: headers(), body: form }).then(r => parse<T>(r));
+  fetch(apiBase() + path, { method, headers: headers({ "Content-Type": "application/json" }), body: body === undefined ? undefined : JSON.stringify(body) }).then(r => parse<T>(r));
+export const upload = <T,>(path: string, form: FormData) => fetch(apiBase() + path, { method: "POST", headers: headers(), body: form }).then(r => parse<T>(r));
 export const cancelJob = (jobId: string) => send<{ status: string }>(`/api/jobs/${jobId}/cancel`);
 
 /** Subscribe to a job's Server-Sent Events. Returns a function that stops listening. */
@@ -96,7 +117,7 @@ export const DOCS_URL = "https://github.com/qasimrazamalik-coder/voice-cloner/tr
 
 /** POST a JSON body and read a Server-Sent Events reply (fetch, not EventSource, because EventSource can't POST). Each `data:` line is parsed as JSON. */
 export async function streamSSE<E>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
-  const r = await fetch(API + path, { method: "POST", signal, headers: headers({ "Content-Type": "application/json", Accept: "text/event-stream" }), body: JSON.stringify(body) });
+  const r = await fetch(apiBase() + path, { method: "POST", signal, headers: headers({ "Content-Type": "application/json", Accept: "text/event-stream" }), body: JSON.stringify(body) });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j); } catch { /* keep status text */ }

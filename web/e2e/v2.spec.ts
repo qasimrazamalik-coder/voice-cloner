@@ -84,3 +84,24 @@ test("settings shows MCP connection snippets and agent bindings", async ({ page 
   await expect(page.getByText(/python -m voice_cloner mcp/).first()).toBeVisible();
   await expect(page.getByText(/Agent voice bindings/i).first()).toBeVisible();
 });
+
+test("a connect link configures the backend address and key, then clears the fragment", async ({ page }) => {
+  await page.goto("/#api=http%3A%2F%2F127.0.0.1%3A8000&key=abc123");
+  await page.waitForLoadState("networkidle");
+  expect(new URL(page.url()).hash).toBe("");
+  const saved = await page.evaluate(() => [localStorage.getItem("voice-cloner.api"), localStorage.getItem("voice-cloner.apikey")]);
+  expect(saved).toEqual(["http://127.0.0.1:8000", "abc123"]);
+  await page.evaluate(() => localStorage.removeItem("voice-cloner.apikey"));
+});
+
+test("Settings saves a backend address and rejects non-http values", async ({ page }) => {
+  await page.goto("/settings");
+  const field = page.getByLabel("Backend address");
+  await field.fill("javascript:alert(1)");
+  await Promise.all([page.waitForLoadState("load"), page.getByRole("button", { name: "Save address" }).click()]);
+  expect(await page.evaluate(() => localStorage.getItem("voice-cloner.api"))).toBeNull();
+  await page.getByLabel("Backend address").fill("http://127.0.0.1:8000");
+  await Promise.all([page.waitForLoadState("load"), page.getByRole("button", { name: "Save address" }).click()]);
+  expect(await page.evaluate(() => localStorage.getItem("voice-cloner.api"))).toBe("http://127.0.0.1:8000");
+  await page.evaluate(() => localStorage.removeItem("voice-cloner.api"));
+});

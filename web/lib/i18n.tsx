@@ -29,6 +29,7 @@ const en = {
     openGuide: "Open guide", setAddress: "Set address",
     keyError: (e: string) => `The backend needs an API key (${e}). Enter it in `, keyErrorLink: "Settings → API key", keyErrorTail: ", or open the full link the backend printed.",
     otherError: (e: string) => `The backend answered with an error (${e}). Try reloading the page.`,
+    locked: (e: string) => `Too many wrong keys — wait 5 minutes, then try again (${e}).`,
     noGpu: "No GPU detected — rendering will be very slow or fail. Run the API on a CUDA machine (Colab works).",
   },
   common: {
@@ -36,11 +37,22 @@ const en = {
     confirm: "Confirm", yesDelete: "Yes, delete", close: "Close", tryAgain: "Try again", queued: "Queued…", cancelled: "Cancelled.",
     lostConnection: "Lost connection to the API. Is `python -m voice_cloner api` still running?",
     micLevel: "Microphone level", reset: "Reset", remove: "Remove", up: "Up", down: "Down", seconds: "s",
+    aiNotice: "Audio made here is AI-generated and labelled as such in the file. Disclose it when you share.",
+    consent: "I own this voice or have the speaker’s clear permission to clone it. I won’t use it to impersonate, defraud or mislead anyone.",
   },
   lang: { Urdu: "Urdu", English: "English", Auto: "Auto" } as Record<string, string>,
   quality: {} as Record<string, string>,
   styles: {} as Record<string, string>,
   badge: { "🟢": "Strong", "🟡": "Fair", "🔴": "Weak", "⚪": "Unscored" } as Record<string, string>,
+  connect: {
+    title: "Connect to a backend?",
+    ask: "Connect this studio to",
+    warn: "Only continue if you just started this backend yourself on your PC or Colab. Never use a link someone else sent you.",
+    connect: "Connect", cancel: "Cancel", connecting: "Connecting…",
+    pairUsed: "This connect link has already been used or expired — start the backend again or paste the key in Settings.",
+    pairFailed: (e: string) => `Couldn’t pair with the backend (${e}). Start it again or paste the key in Settings.`,
+    openSettings: "Open Settings", ok: "OK",
+  },
   voiceBar: {
     voice: "Voice", addFirst: "Add your first voice →", language: "Language", model: "Speech model", pinned: "Pinned — only this model is used first",
     bestFirst: "Best model first, then fallbacks", adapter: "Fine-tuned adapter", adapterLocked: "Adapters only work with the base model", autofix: "Auto-fix weak parts",
@@ -109,6 +121,8 @@ const en = {
     import: "Import a voice profile", importHint: "Use a .zip made by Export profile, on this computer or another. It adds the voice with its reference clip and transcript.",
     file: "Profile file (.zip)", replace: "Replace a voice that has the same name", importing: "Importing…", importBtn: "Import profile",
     imported: (n: string) => `Imported “${n}”. It is in your library now.`,
+    noConsent: "No consent recorded",
+    noConsentTip: "This voice was saved before the studio asked for consent, so no permission is on record. Only use it if you own the voice or have the speaker’s permission.",
   },
   live: {
     textTitle: "Text → voice", textHint: "Audio starts playing as soon as the first sentence is ready.", phUr: "کچھ لکھیں…", phEn: "Type something to speak…",
@@ -208,7 +222,13 @@ const en = {
     saveRules: "Save rules", sample: "Sample text", previewSpoken: "Preview how it will be spoken",
     sysTitle: "System", sysHint: "Runs a quick end-to-end check of the GPU, models and accuracy judging.", apiV: (v: string) => `API v${v}`, testing: "Testing…", selftest: "Run self-test",
     address: "Backend address", addressHint: "Where the API runs. Use this on a hosted studio: start the backend with `python -m voice_cloner up` and paste its address here (or open the link it prints). Stored in this browser only.",
-    saveAddress: "Save address", reloads: "Reloads the page.", key: "API key", keyHint: "Only needed if the API was started with VOICE_CLONER_API_KEY. Stored in this browser; sent as a header and, for audio and downloads, in the URL.",
+    saveAddress: "Save address", reloads: "Reloads the page.", key: "API key", keyHint: "The password to your backend. The connect link the backend prints fills it in for you. Stored in this browser only and sent as a header; audio and downloads use short-lived signed links, never the key itself.",
+    showKey: "Show", hideKey: "Hide", showKeyAria: "Show the key", hideKeyAria: "Hide the key",
+    forget: "Forget this backend", forgetHint: "Removes the saved address and key from this browser. Reloads the page.", forgetYes: "Yes, forget it",
+    pairTitle: "Pair another device", pairHint: "Makes a one-time connect link for another phone or computer. The link never contains your key.",
+    pairBtn: "Make a pairing link", pairMaking: "Making…", pairLink: "Connect link for the other device", copyLink: "Copy link",
+    pairNote: "Works once, within 10 minutes. Open it on the other device and press Connect.",
+    keyLocked: "Too many wrong keys from this browser — the backend is refusing it for 5 minutes. Wait, then enter the right key.",
     saveKey: "Save key", keySaved: "Saved in this browser.", keyRejected: "The API rejected the request — enter the key it was started with.",
     usage: "Usage on this server", usageLine: (j: number, g: number, f: number, w: number) => `${j} jobs · ${g} strong · ${f} fair · ${w} weak parts`,
     kindLine: (k: string, j: number, avg: number, failed: number) => `${k}: ${j} run${j === 1 ? "" : "s"}, avg ${avg}s${failed ? `, ${failed} failed` : ""}`,
@@ -277,6 +297,7 @@ const ur: Dict = {
     openGuide: "رہنمائی کھولیں", setAddress: "پتہ ڈالیں",
     keyError: e => `بیک اینڈ کو API کلید چاہیے (${e})۔ اسے یہاں ڈالیں: `, keyErrorLink: "سیٹنگز ← API کلید", keyErrorTail: "، یا بیک اینڈ کا دیا ہوا پورا لنک کھولیں۔",
     otherError: e => `بیک اینڈ نے خرابی کا جواب دیا (${e})۔ صفحہ دوبارہ لوڈ کر کے دیکھیں۔`,
+    locked: e => `بہت زیادہ غلط کلیدیں — 5 منٹ انتظار کریں، پھر دوبارہ کوشش کریں (${e})۔`,
     noGpu: "کوئی GPU نہیں ملا — آواز بنانا بہت سست ہو گا یا ناکام ہو جائے گا۔ API کو CUDA والی مشین پر چلائیں (Colab ٹھیک ہے)۔",
   },
   common: {
@@ -284,11 +305,22 @@ const ur: Dict = {
     confirm: "تصدیق", yesDelete: "ہاں، مٹا دیں", close: "بند کریں", tryAgain: "دوبارہ کوشش کریں", queued: "قطار میں…", cancelled: "منسوخ ہو گیا۔",
     lostConnection: "API سے رابطہ ٹوٹ گیا۔ کیا `python -m voice_cloner api` ابھی چل رہا ہے؟",
     micLevel: "مائیک کی آواز کی سطح", reset: "ری سیٹ", remove: "ہٹائیں", up: "اوپر", down: "نیچے", seconds: "سیکنڈ",
+    aiNotice: "یہاں بنی آڈیو AI سے بنی ہے اور فائل میں اس کا لیبل لگا ہوتا ہے۔ شیئر کرتے وقت بتائیں کہ یہ AI آواز ہے۔",
+    consent: "یہ آواز میری اپنی ہے، یا بولنے والے نے مجھے اسے کلون کرنے کی صاف اجازت دی ہے۔ اسے کسی کا روپ دھارنے، فراڈ یا کسی کو گمراہ کرنے کے لیے استعمال نہیں کیا جائے گا۔",
   },
   lang: { Urdu: "اردو", English: "انگریزی", Auto: "خودکار" },
   quality: { "Draft — fast preview": "ڈرافٹ — جلدی جھلک", "Final — best quality": "فائنل — بہترین معیار", "Max — slowest, cleanest": "میکس — سب سے سست، سب سے صاف" },
   styles: { Natural: "قدرتی", "Reel narration": "ریل کی آواز", "Calm explainer": "پرسکون وضاحت", Energetic: "پرجوش" },
   badge: { "🟢": "مضبوط", "🟡": "درمیانہ", "🔴": "کمزور", "⚪": "بغیر نمبر" },
+  connect: {
+    title: "بیک اینڈ سے جوڑیں؟",
+    ask: "اس اسٹوڈیو کو اس پتے سے جوڑیں:",
+    warn: "صرف تب آگے بڑھیں جب یہ بیک اینڈ آپ نے ابھی خود اپنے کمپیوٹر یا Colab پر شروع کیا ہو۔ کسی اور کا بھیجا ہوا لنک کبھی استعمال نہ کریں۔",
+    connect: "جوڑیں", cancel: "منسوخ", connecting: "جوڑا جا رہا ہے…",
+    pairUsed: "یہ کنکٹ لنک پہلے استعمال ہو چکا ہے یا اس کی مدت ختم ہو گئی — بیک اینڈ دوبارہ شروع کریں یا کلید سیٹنگز میں ڈالیں۔",
+    pairFailed: e => `بیک اینڈ سے pairing نہیں ہو سکی (${e})۔ اسے دوبارہ شروع کریں یا کلید سیٹنگز میں ڈالیں۔`,
+    openSettings: "سیٹنگز کھولیں", ok: "ٹھیک ہے",
+  },
   voiceBar: {
     voice: "آواز", addFirst: "اپنی پہلی آواز شامل کریں ←", language: "زبان", model: "اسپیچ ماڈل", pinned: "مقرر — پہلے صرف یہی ماڈل استعمال ہو گا",
     bestFirst: "پہلے بہترین ماڈل، پھر متبادل", adapter: "فائن ٹیون اڈاپٹر", adapterLocked: "اڈاپٹر صرف بنیادی ماڈل کے ساتھ چلتے ہیں", autofix: "کمزور حصے خود ٹھیک کریں",
@@ -361,6 +393,8 @@ const ur: Dict = {
     import: "آواز کا پروفائل امپورٹ کریں", importHint: "«پروفائل ایکسپورٹ کریں» سے بنی .zip فائل استعمال کریں، اسی کمپیوٹر کی یا کسی اور کی۔ اس سے آواز اپنے حوالہ کلپ اور تحریر کے ساتھ شامل ہو جاتی ہے۔",
     file: "پروفائل فائل (.zip)", replace: "اسی نام کی آواز ہو تو اس کی جگہ یہ رکھیں", importing: "امپورٹ ہو رہا ہے…", importBtn: "پروفائل امپورٹ کریں",
     imported: n => `«${n}» امپورٹ ہو گئی۔ اب یہ آپ کی لائبریری میں ہے۔`,
+    noConsent: "اجازت درج نہیں",
+    noConsentTip: "یہ آواز اس وقت محفوظ ہوئی تھی جب اسٹوڈیو اجازت نہیں پوچھتا تھا، اس لیے اجازت کا کوئی ریکارڈ نہیں۔ اسے صرف تب استعمال کریں جب آواز آپ کی اپنی ہو یا بولنے والے کی اجازت ہو۔",
   },
   live: {
     textTitle: "تحریر ← آواز", textHint: "پہلا جملہ تیار ہوتے ہی آواز چلنا شروع ہو جاتی ہے۔", phUr: "کچھ لکھیں…", phEn: "Type something to speak…",
@@ -460,7 +494,13 @@ const ur: Dict = {
     saveRules: "اصول محفوظ کریں", sample: "نمونے کی تحریر", previewSpoken: "دیکھیں کیسے بولا جائے گا",
     sysTitle: "سسٹم", sysHint: "GPU، ماڈلز اور درستگی کی جانچ کا فوری مکمل ٹیسٹ چلاتا ہے۔", apiV: v => `API v${v}`, testing: "ٹیسٹ ہو رہا ہے…", selftest: "سیلف ٹیسٹ چلائیں",
     address: "بیک اینڈ کا پتہ", addressHint: "API کہاں چل رہا ہے۔ ہوسٹڈ اسٹوڈیو پر یہ استعمال کریں: بیک اینڈ کو `python -m voice_cloner up` سے شروع کریں اور اس کا پتہ یہاں ڈالیں (یا جو لنک وہ دکھائے اسے کھولیں)۔ صرف اسی براؤزر میں محفوظ رہتا ہے۔",
-    saveAddress: "پتہ محفوظ کریں", reloads: "صفحہ دوبارہ لوڈ ہو گا۔", key: "API کلید", keyHint: "صرف تب چاہیے جب API کو VOICE_CLONER_API_KEY کے ساتھ شروع کیا گیا ہو۔ اسی براؤزر میں محفوظ؛ ہیڈر میں، اور آڈیو اور ڈاؤن لوڈ کے لیے URL میں بھیجی جاتی ہے۔",
+    saveAddress: "پتہ محفوظ کریں", reloads: "صفحہ دوبارہ لوڈ ہو گا۔", key: "API کلید", keyHint: "یہ آپ کے بیک اینڈ کا پاس ورڈ ہے۔ بیک اینڈ جو کنکٹ لنک دکھاتا ہے وہ اسے خود بھر دیتا ہے۔ صرف اسی براؤزر میں محفوظ رہتی ہے اور ہیڈر میں بھیجی جاتی ہے؛ آڈیو اور ڈاؤن لوڈ کے لیے تھوڑی دیر چلنے والے signed لنک استعمال ہوتے ہیں، کلید خود کبھی URL میں نہیں جاتی۔",
+    showKey: "دکھائیں", hideKey: "چھپائیں", showKeyAria: "کلید دکھائیں", hideKeyAria: "کلید چھپائیں",
+    forget: "یہ بیک اینڈ بھول جائیں", forgetHint: "محفوظ پتہ اور کلید اس براؤزر سے ہٹا دیتا ہے۔ صفحہ دوبارہ لوڈ ہو گا۔", forgetYes: "ہاں، بھول جائیں",
+    pairTitle: "دوسرا آلہ جوڑیں", pairHint: "دوسرے فون یا کمپیوٹر کے لیے ایک بار چلنے والا کنکٹ لنک بناتا ہے۔ اس لنک میں آپ کی کلید کبھی نہیں ہوتی۔",
+    pairBtn: "pairing لنک بنائیں", pairMaking: "بن رہا ہے…", pairLink: "دوسرے آلے کے لیے کنکٹ لنک", copyLink: "لنک کاپی کریں",
+    pairNote: "صرف ایک بار، 10 منٹ کے اندر چلتا ہے۔ اسے دوسرے آلے پر کھولیں اور «جوڑیں» دبائیں۔",
+    keyLocked: "اس براؤزر سے بہت زیادہ غلط کلیدیں آئیں — بیک اینڈ 5 منٹ کے لیے اسے روک رہا ہے۔ انتظار کریں، پھر درست کلید ڈالیں۔",
     saveKey: "کلید محفوظ کریں", keySaved: "اس براؤزر میں محفوظ ہو گئی۔", keyRejected: "API نے درخواست رد کر دی — وہ کلید ڈالیں جس کے ساتھ اسے شروع کیا گیا تھا۔",
     usage: "اس سرور پر استعمال", usageLine: (j, g, f, w) => `${j} کام · ${g} مضبوط · ${f} درمیانے · ${w} کمزور حصے`,
     kindLine: (k, j, avg, failed) => `${k}: ${j} بار، اوسط ${avg} سیکنڈ${failed ? `، ${failed} ناکام` : ""}`,
@@ -533,9 +573,6 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 }
 
 export const useT = () => useContext(C);
-
-/** Runs before React so the page is laid out in the right direction from the first paint. */
-export const LANG_BOOT = `try{var l=new URLSearchParams(location.search).get("lang")||localStorage.getItem("${KEY}");if(l==="ur"){document.documentElement.lang="ur";document.documentElement.dir="rtl"}}catch(e){}`;
 
 /** Display text for a value the backend sends in English; the value itself is never changed. */
 export const show = (map: Record<string, string>, v: string) => map[v] ?? v;

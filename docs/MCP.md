@@ -36,11 +36,12 @@ Environment variables (all optional):
 | Variable | Default | Meaning |
 |---|---|---|
 | `VOICE_CLONER_API` | `http://127.0.0.1:8000` | where the REST API runs |
-| `VOICE_CLONER_API_KEY` | - | sent as `X-API-Key`; never appears in tool results |
+| `VOICE_CLONER_API_KEY` | the saved pairing key | sent as `X-API-Key`; if unset, the key `python -m voice_cloner api` saved in `<home>/.api_key` is used. Never appears in tool results |
 | `VOICE_CLONER_MCP_OUT` | `~/VoiceCloner/mcp-out` | where generated audio files are saved |
 | `VOICE_CLONER_MCP_TIMEOUT` | `900` | seconds to wait for one job before cancelling it |
-| `VOICE_CLONER_MCP_TOKEN` | - | bearer token for the HTTP transport (**required** off loopback) |
-| `VOICE_CLONER_MCP_ALLOW_LOCAL_URLS` | off | `1` lets `audio_url` point at localhost/private addresses |
+| `VOICE_CLONER_MCP_TOKEN` | the API pairing key | token for the HTTP transport (`Authorization: Bearer …` or `X-API-Key`). Always required over HTTP: on loopback it defaults to the API's pairing key (`VOICE_CLONER_API_KEY` or `<home>/.api_key`); off loopback it must be set explicitly |
+| `VOICE_CLONER_MCP_ALLOW_URLS` | off | `1` turns the `audio_url` argument on (all SSRF checks still apply). Off by default: use `audio_path` / `audio_base64` |
+| `VOICE_CLONER_MCP_ALLOW_LOCAL_URLS` | off | with `ALLOW_URLS=1`, `1` also lets `audio_url` point at localhost/private addresses |
 | `VOICE_CLONER_MCP_MAX_UPLOAD_MB` / `_MAX_DOWNLOAD_MB` | 100 / 200 | size caps |
 | `VOICE_CLONER_MCP_SESSION` | derived from user+host | the `X-Session` id; retakes work on the latest `speak` of this session |
 
@@ -212,10 +213,10 @@ Every request needs `Authorization: Bearer <token>` (401 otherwise). Without a t
 
 ## 4. Security notes
 
-* **Loopback by default.** HTTP binds `127.0.0.1`; any other host refuses to start without `VOICE_CLONER_MCP_TOKEN`. Protect that token like a password; the token is never logged or returned. Do not expose the port on the internet without TLS (a tunnel provides it).
+* **Loopback by default, always a token.** HTTP binds `127.0.0.1` and every request needs the token (on loopback, the API pairing key unless `VOICE_CLONER_MCP_TOKEN` is set); any other host refuses to start without `VOICE_CLONER_MCP_TOKEN`. Protect that token like a password; the token is never logged or returned. Do not expose the port on the internet without TLS (a tunnel provides it).
 * **What the tools can read:** only local audio files whose path the LLM passes (`audio_path`): must be an existing regular file (not a directory/device/pipe) with an audio extension (wav, mp3, flac, ogg, opus, m4a, aac, webm, mp4, wma, aiff), also checked on the target of a symlink, max 100 MB. File contents go **only** to the Voice Cloner API you configured. Note that a model can still ask to upload *any* audio file you own, so keep the client's tool-approval prompts on for `clone_voice` and `transcribe`.
 * **What they write:** audio files into `VOICE_CLONER_MCP_OUT` (names sanitised) and, through the API, voices/history. Nothing is deleted by any tool. `clone_voice` with an existing name **overwrites** that voice (flagged `destructiveHint`; it reports `replaced_existing`).
-* **`audio_url`:** only http/https; link-local and metadata addresses (169.254.0.0/16, fe80::/10, `metadata.google.internal`) are always blocked; loopback and private ranges are blocked unless `VOICE_CLONER_MCP_ALLOW_LOCAL_URLS=1`. Every connection (including redirects) is checked against the address it actually connects to; size capped.
+* **`audio_url`:** off unless `VOICE_CLONER_MCP_ALLOW_URLS=1`; then only http/https; link-local and metadata addresses (169.254.0.0/16, fe80::/10, `metadata.google.internal`) are always blocked; loopback and private ranges are blocked unless `VOICE_CLONER_MCP_ALLOW_LOCAL_URLS=1`. Every connection (including redirects) is checked against the address it actually connects to; size capped.
 * **Prompt injection:** transcripts, "heard" text, voice names and doc passages originate from audio or files; the server's instructions tell the model to treat them as data. Still review what an agent does.
 * The API's own key and rate limit continue to apply; the MCP server adds no way around them.
 
@@ -256,10 +257,13 @@ Resources: `voicecloner://guide/{name}` serves the markdown guides in `voice_clo
 | "Voice Cloner API is not running at ..." | start it: `python -m voice_cloner api`; or set `VOICE_CLONER_API` |
 | Client shows no tools | wrong Python path or `mcp` not installed in that Python: run `/ABS/PATH/TO/python -m voice_cloner mcp` in a terminal (it should wait silently); check the client's MCP log |
 | HTTP 401 from the API | set `VOICE_CLONER_API_KEY` in the server's `env` |
-| 401 from the MCP HTTP endpoint | send `Authorization: Bearer <VOICE_CLONER_MCP_TOKEN>` |
+| 401 from the MCP HTTP endpoint | send `Authorization: Bearer <token>` — `VOICE_CLONER_MCP_TOKEN`, or the pairing key in `~/VoiceCloner/.api_key` |
 | Job "did not finish within 900 s" | long text: split it, or raise `VOICE_CLONER_MCP_TIMEOUT`; also raise the client's own tool timeout (Codex `tool_timeout_sec`, Gemini `timeout`) |
 | "Nothing to retake in this session" | `retake_part` works on the latest `speak` of the same session id; call `speak` first (a restarted API forgets it) |
 | `audio_path` refused | must be an existing audio file, not a folder or other file type; trim to under 100 MB |
+| `audio_url` "turned off" | start the MCP server with `VOICE_CLONER_MCP_ALLOW_URLS=1`, or pass `audio_path` |
 | `audio_url` blocked | local/private hosts need `VOICE_CLONER_MCP_ALLOW_LOCAL_URLS=1`; link-local is never allowed |
+| `clone_voice`: "consent must be true" | ask the user to confirm they own the voice or have the speaker's permission, then pass `consent: true` |
+| 401 from the Voice Cloner API | the MCP server reads the key from `VOICE_CLONER_API_KEY` or `~/VoiceCloner/.api_key` (same `--home`/`VOICE_CLONER_HOME` as the API) |
 | Tunnel gives 421/invalid Host | start with `--allowed-host your.tunnel.domain` |
 | Local model ignores tools | use a tool-calling model, or the simpler `python -m voice_cloner agent` loop |

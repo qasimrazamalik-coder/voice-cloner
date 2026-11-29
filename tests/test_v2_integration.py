@@ -18,7 +18,7 @@ def client(engine):
 
 @pytest.fixture(scope="module")
 def voice(client, ref_clip):
-    r = client.post("/api/voices", data={"name": "v2voice", "language": "Urdu", "ref_text": "میرا نام علی ہے۔"}, files={"file": ("ref.wav", WAV, "audio/wav")})
+    r = client.post("/api/voices", data={"name": "v2voice", "language": "Urdu", "ref_text": "میرا نام علی ہے۔", "consent": "true"}, files={"file": ("ref.wav", WAV, "audio/wav")})
     assert final(events(client, r))["type"] == "done"
     return "v2voice"
 
@@ -89,7 +89,7 @@ def test_capture_lifecycle_and_promote_to_voice(client, monkeypatch, engine, ref
     cid = done["result"]["id"]
     assert cid in [c["id"] for c in client.get("/api/captures").json()["items"]]
     assert client.put(f"/api/captures/{cid}", json={"title": "my clip", "favorite": True}).status_code == 200
-    r = client.post(f"/api/captures/{cid}/promote", json={"name": "from-capture", "language": "Urdu", "denoise": False})
+    r = client.post(f"/api/captures/{cid}/promote", json={"name": "from-capture", "language": "Urdu", "denoise": False, "consent": True})
     assert final(events(client, r))["type"] == "done"
     assert "from-capture" in client.get("/api/voices").json()["voices"]
     assert client.delete(f"/api/captures/{cid}").status_code == 200
@@ -99,9 +99,9 @@ def test_capture_lifecycle_and_promote_to_voice(client, monkeypatch, engine, ref
 def test_voice_profile_round_trip(client, voice):
     z = client.get(f"/api/voices/{voice}/export")
     assert z.status_code == 200 and zipfile.ZipFile(io.BytesIO(z.content)).testzip() is None
-    r = client.post("/api/voices/import", data={"overwrite": "true"}, files={"file": ("v.zip", z.content, "application/zip")})
+    r = client.post("/api/voices/import", data={"overwrite": "true", "consent": "true"}, files={"file": ("v.zip", z.content, "application/zip")})
     assert r.status_code == 200 and r.json()["name"]
-    assert client.post("/api/voices/import", data={"overwrite": "false"}, files={"file": ("v.zip", z.content, "application/zip")}).status_code in (400, 409)
+    assert client.post("/api/voices/import", data={"overwrite": "false", "consent": "true"}, files={"file": ("v.zip", z.content, "application/zip")}).status_code in (400, 409)
 
 
 def test_speak_uses_the_binding_for_the_client(client, voice):

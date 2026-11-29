@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
-import { asset, bundlePath, exportPath } from "@/lib/api";
+import { bundlePath, exportPath } from "@/lib/api";
+import { AiNotice, AssetAudio, AssetLink } from "./Asset";
 import { useExportMeta } from "@/lib/useExportMeta";
 import { useT } from "@/lib/i18n";
 import { Check, SmallButton, btn, tall } from "./controls";
@@ -70,9 +71,9 @@ export default function ExportMenu({ stamp, hasSrt = true, align = "left" }: { s
             <div className="mt-4 space-y-2 border-t border-line pt-4">
               <div className="flex flex-wrap items-center gap-2">
                 <SmallButton onClick={() => setPreview(p => !p)} aria-pressed={preview}>{preview ? x.hidePreview : x.preview}</SmallButton>
-                <a href={asset(exportPath(stamp, opts))} download className={btn("accent")}>{x.download(fmt?.label ?? format.toUpperCase())}</a>
+                <AssetLink path={exportPath(stamp, opts)} download className={btn("accent")}>{x.download(fmt?.label ?? format.toUpperCase())}</AssetLink>
               </div>
-              {preview && <audio key={asset(exportPath(stamp, { ...opts, preview: true }))} controls autoPlay className="w-full" src={asset(exportPath(stamp, { ...opts, preview: true }))} aria-label={x.previewAria} />}
+              {preview && <AssetAudio key={exportPath(stamp, { ...opts, preview: true })} controls autoPlay className="w-full" path={exportPath(stamp, { ...opts, preview: true })} aria-label={x.previewAria} />}
               {fmt?.lossy && <p className="text-xs text-mute">{x.lossy(fmt.label)}</p>}
             </div>
 
@@ -89,7 +90,8 @@ export default function ExportMenu({ stamp, hasSrt = true, align = "left" }: { s
                 <Check checked={stems} onChange={setStems} label={x.stems} />
                 {hasSrt && <Check checked={srt} onChange={setSrt} label={x.srt} />}
               </div>
-              <a href={asset(bundlePath(stamp, { formats: zipFormats, stems, srt: hasSrt && srt }))} download className={btn("ghost")}>{x.downloadBundle}</a>
+              <AssetLink path={bundlePath(stamp, { formats: zipFormats, stems, srt: hasSrt && srt })} download className={btn("ghost")}>{x.downloadBundle}</AssetLink>
+              <AiNotice />
             </div>
           </div>
         </>

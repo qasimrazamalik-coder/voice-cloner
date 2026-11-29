@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createVoice, wavBytes } from "./helpers";
+import { CONSENT, createVoice, wavBytes } from "./helpers";
 
 // Assistant (docs-only mode: no local LLM on the CI box), export + effects, captures + dictation library, voice profiles.
 test.beforeAll(async ({ browser }) => {
@@ -62,7 +62,12 @@ test("captures: upload → transcript → edit → send to Studio → voice from
   await expect(library).toBeVisible();
   await library.getByRole("button", { name: "Use as voice" }).first().click();
   await page.getByLabel("Voice name").fill("from-capture-e2e");
-  await page.getByRole("button", { name: /Save voice|Create voice/i }).first().click();
+  const create = page.getByRole("button", { name: /Save voice|Create voice/i }).first();
+  await expect(create).toBeDisabled();                                                   // consent not given yet
+  await library.getByRole("checkbox", { name: CONSENT }).first().check();
+  const promote = page.waitForRequest(r => r.url().includes("/promote") && r.method() === "POST");
+  await create.click();
+  expect((await promote).postDataJSON()).toMatchObject({ name: "from-capture-e2e", consent: true });
   await expect(page.getByText(/saved|created|✅/i).first()).toBeVisible({ timeout: 30_000 });
   await library.getByRole("button", { name: "Send to Studio script" }).first().click();
   await expect(page).toHaveURL(/\/$/);
@@ -85,13 +90,14 @@ test("settings shows MCP connection snippets and agent bindings", async ({ page 
   await expect(page.getByText(/Agent voice bindings/i).first()).toBeVisible();
 });
 
-test("a connect link configures the backend address and key, then clears the fragment", async ({ page }) => {
+test("a connect link asks first, then configures the backend address and its key, and clears the fragment", async ({ page }) => {
   await page.goto("/#api=http%3A%2F%2F127.0.0.1%3A8000&key=abc123");
-  await page.waitForLoadState("networkidle");
   expect(new URL(page.url()).hash).toBe("");
-  const saved = await page.evaluate(() => [localStorage.getItem("voice-cloner.api"), localStorage.getItem("voice-cloner.apikey")]);
-  expect(saved).toEqual(["http://127.0.0.1:8000", "abc123"]);
-  await page.evaluate(() => localStorage.removeItem("voice-cloner.apikey"));
+  await expect(page.getByTestId("connect-dialog")).toContainText("http://127.0.0.1:8000");
+  await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Connect", exact: true }).click()]);
+  const saved = await page.evaluate(() => [localStorage.getItem("voice-cloner.api"), localStorage.getItem("voice-cloner.apikeys")]);
+  expect(saved).toEqual(["http://127.0.0.1:8000", JSON.stringify({ "http://127.0.0.1:8000": "abc123" })]);
+  await page.evaluate(() => { localStorage.removeItem("voice-cloner.apikeys"); localStorage.removeItem("voice-cloner.api"); });
 });
 
 test("Settings saves a backend address and rejects non-http values", async ({ page }) => {
@@ -101,7 +107,8 @@ test("Settings saves a backend address and rejects non-http values", async ({ pa
   await Promise.all([page.waitForLoadState("load"), page.getByRole("button", { name: "Save address" }).click()]);
   expect(await page.evaluate(() => localStorage.getItem("voice-cloner.api"))).toBeNull();
   await page.getByLabel("Backend address").fill("http://127.0.0.1:8000");
-  await Promise.all([page.waitForLoadState("load"), page.getByRole("button", { name: "Save address" }).click()]);
-  expect(await page.evaluate(() => localStorage.getItem("voice-cloner.api"))).toBe("http://127.0.0.1:8000");
+  await page.getByRole("button", { name: "Save address" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("voice-cloner.api")).catch(() => null)).toBe("http://127.0.0.1:8000");
+  await page.waitForLoadState("load");
   await page.evaluate(() => localStorage.removeItem("voice-cloner.api"));
 });

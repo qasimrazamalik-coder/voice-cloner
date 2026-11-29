@@ -242,19 +242,29 @@ def test_check_reference_explains(client, ref):
 
 
 def test_clone_voice_waits_and_reports(client, ref):
-    r = ok("clone_voice", {"name": "Bilal", "audio_path": ref, "transcript": "hello", "language": "english"}, client)
+    r = ok("clone_voice", {"name": "Bilal", "audio_path": ref, "transcript": "hello", "language": "english", "consent": True}, client)
     assert r["voice"] == "Bilal" and "Saved voice" in r["message"] and r["voices_count"] == 2 and r["replaced_existing"] is False
     clone = [c for c in STATE.calls if c[0] == "CLONE"][0]
     assert clone[1]["language"] == "English" and clone[1]["ref_text"] == "hello" and clone[1]["denoise"] == "true"
-    assert ok("clone_voice", {"name": "Bilal", "audio_path": ref}, client)["replaced_existing"] is True
-    assert "Reference too short" in err("clone_voice", {"name": "failme", "audio_path": ref}, client)
-    assert "cancelled" in err("clone_voice", {"name": "cancelme", "audio_path": ref}, client)
-    assert "name may contain" in err("clone_voice", {"name": "../evil", "audio_path": ref}, client)
+    assert clone[1]["consent"] == "true"                                   # forwarded to POST /api/voices
+    assert ok("clone_voice", {"name": "Bilal", "audio_path": ref, "consent": True}, client)["replaced_existing"] is True
+    assert "Reference too short" in err("clone_voice", {"name": "failme", "audio_path": ref, "consent": True}, client)
+    assert "cancelled" in err("clone_voice", {"name": "cancelme", "audio_path": ref, "consent": True}, client)
+    assert "name may contain" in err("clone_voice", {"name": "../evil", "audio_path": ref, "consent": True}, client)
+
+
+def test_clone_voice_requires_consent(client, ref):
+    spec = next(t for t in TOOLS if t["name"] == "clone_voice")["parameters"]
+    assert "consent" in spec["required"] and spec["properties"]["consent"]["type"] == "boolean"
+    n = len(STATE.calls)
+    assert "Missing required argument(s): consent" in err("clone_voice", {"name": "X", "audio_path": ref}, client)
+    assert "consent must be true" in err("clone_voice", {"name": "X", "audio_path": ref, "consent": False}, client)
+    assert not [c for c in STATE.calls[n:] if c[0] == "CLONE"]             # nothing was uploaded
 
 
 def test_clone_job_timeout_cancels(client, ref, monkeypatch):
     monkeypatch.setenv("VOICE_CLONER_MCP_TIMEOUT", "0.3")
-    e = err("clone_voice", {"name": "slowme", "audio_path": ref}, client)
+    e = err("clone_voice", {"name": "slowme", "audio_path": ref, "consent": True}, client)
     assert "did not finish within" in e and "cancelled" in e
     assert any(c[0] == "CANCEL" for c in STATE.calls)
 
@@ -396,11 +406,23 @@ def test_local_file_rules(client, env, tmp_path):
     ("http://metadata.google.internal/a.wav", "metadata"), ("http://127.0.0.1:1/a.wav", "local/private"), ("http://localhost/a.wav", "local/private"), ("http://[::1]/a.wav", "local/private"),
     ("http://10.0.0.5/a.wav", "local/private"), ("http://user:pw@example.com/a.wav", "user name"), ("http:///a.wav", "no host"),
 ])
-def test_ssrf_blocked(client, url, needle):
+def test_ssrf_blocked(client, url, needle, monkeypatch):
+    monkeypatch.setenv("VOICE_CLONER_MCP_ALLOW_URLS", "1")
     assert needle in err("check_reference", {"audio_url": url}, client)
 
 
+def test_audio_url_is_off_by_default(client, fake_server, monkeypatch):
+    monkeypatch.delenv("VOICE_CLONER_MCP_ALLOW_URLS", raising=False)
+    n = len(STATE.calls)
+    e = err("check_reference", {"audio_url": "https://example.com/a.wav"}, client)
+    assert "turned off" in e and "VOICE_CLONER_MCP_ALLOW_URLS=1" in e and "audio_path" in e
+    monkeypatch.setenv("VOICE_CLONER_MCP_ALLOW_LOCAL_URLS", "1")           # the local-URL switch alone does not turn URLs on
+    assert "turned off" in err("check_reference", {"audio_url": fake_server + "/static/ref.wav"}, client)
+    assert len(STATE.calls) == n                                           # nothing was fetched or uploaded
+
+
 def test_url_download_allowed_only_with_env_and_redirects_are_checked(client, fake_server, monkeypatch):
+    monkeypatch.setenv("VOICE_CLONER_MCP_ALLOW_URLS", "1")
     assert "local/private" in err("check_reference", {"audio_url": fake_server + "/static/ref.wav"}, client)
     monkeypatch.setenv("VOICE_CLONER_MCP_ALLOW_LOCAL_URLS", "1")
     assert ok("check_reference", {"audio_url": fake_server + "/static/ref.wav"}, client)["grade"] == "poor"
@@ -622,18 +644,26 @@ def test_http_transport_token(env, fake_server):
     assert token not in proc.stderr.read().decode()                      # the token is never logged
 
 
-def test_http_loopback_without_token_starts(env, fake_server):
+def test_http_loopback_without_token_requires_the_pairing_key(env, fake_server, tmp_path):
     import httpx
-    port = _free_port()
+    port, home = _free_port(), tmp_path / "home"
+    e = _server_env(env, fake_server, VOICE_CLONER_HOME=str(home)); e.pop("VOICE_CLONER_API_KEY", None)
     proc = subprocess.Popen([sys.executable, "-m", "voice_cloner", "mcp", "--transport", "http", "--port", str(port)], cwd=ROOT,
-                            env=_server_env(env, fake_server), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         _wait_port(port, proc)
-        r = httpx.post(f"http://127.0.0.1:{port}/mcp", headers={"Accept": "application/json, text/event-stream"}, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, timeout=10)
-        assert r.status_code != 401
+        key = (home / ".api_key").read_text().strip()                     # created on first use, shared with `api`
+        assert len(key) >= 24
+        if os.name != "nt": assert (home / ".api_key").stat().st_mode & 0o777 == 0o600
+        url, ping = f"http://127.0.0.1:{port}/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        hdr = {"Accept": "application/json, text/event-stream"}
+        assert httpx.post(url, headers=hdr, json=ping, timeout=10).status_code == 401
+        assert httpx.post(url, headers={**hdr, "X-API-Key": "wrong"}, json=ping, timeout=10).status_code == 401
+        assert httpx.post(url, headers={**hdr, "X-API-Key": key}, json=ping, timeout=10).status_code != 401
+        assert httpx.post(url, headers={**hdr, "Authorization": f"Bearer {key}"}, json=ping, timeout=10).status_code != 401
     finally:
         proc.terminate(); proc.wait(10)
-    assert b"without a token" in proc.stderr.read()
+    assert key not in proc.stderr.read().decode()
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "::"])

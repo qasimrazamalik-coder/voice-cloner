@@ -20,6 +20,7 @@ from fractions import Fraction
 
 import numpy as np
 from scipy import signal
+from . import disclosure
 
 # ═════════════════════════ errors ═════════════════════════
 
@@ -151,9 +152,12 @@ def read_wav(path):
 
 
 def _info_chunk(info):
-    if not info:
-        return b""
-    ids = {"title": b"INAM", "artist": b"IART", "comment": b"ICMT", "language": b"ILNG"}
+    """LIST/INFO chunk. Every WAV this module writes is generated speech, so ICMT always carries the AI-generated notice
+    and ISFT the app name + version (see disclosure.py)."""
+    info = dict(info or {})
+    info["comment"] = disclosure.comment(info.get("voice") or info.get("artist"))
+    info["software"] = disclosure.software()
+    ids = {"title": b"INAM", "artist": b"IART", "comment": b"ICMT", "language": b"ILNG", "software": b"ISFT"}
     body = b"INFO"
     for key, cid in ids.items():
         val = _clean_text(info.get(key) or (info.get("voice") if key == "artist" else None))
@@ -730,7 +734,7 @@ def delete_preset(home, name):
 def _tags(meta):
     meta = meta or {}
     tags = {"title": meta.get("title"), "artist": meta.get("voice") or meta.get("artist"),
-            "language": meta.get("language"), "comment": meta.get("comment")}
+            "language": meta.get("language"), "comment": disclosure.comment(meta.get("voice") or meta.get("artist"))}
     return {k: _clean_text(v) for k, v in tags.items() if _clean_text(v)}
 
 
@@ -778,6 +782,8 @@ def encode_file(audio, sr, fmt_id, dest, *, sample_rate=None, normalize=False, t
         if r.returncode != 0 or not os.path.exists(dest):
             msg = r.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["unknown error"]
             raise EncodeError(f"ffmpeg failed to encode {fmt['label']}: {msg[0][:200]}")
+        if fmt["id"] == "mp3":
+            disclosure.tag_file(dest, tags.get("artist"))       # ID3 COMM + TSSE: AI-generated notice and app version
     return {"path": dest, "sample_rate": out_sr, "format": fmt["id"], "bytes": os.path.getsize(dest)}
 
 
@@ -912,7 +918,7 @@ def build_bundle(stamp, formats, stems, srt, *, history_dir, spans=None, sample_
                         text = sentences[i - 1] if sentences and i - 1 < len(sentences) else ""
                         seg_w = resample(seg, sr, sr_out) if sr_out else seg
                         z.writestr(unique(f"stems/{i:02d}-{ascii_slug(text, 30)}.wav"),
-                                   wav_bytes(seg_w, sr_out or sr, "PCM_16"))
+                                   wav_bytes(seg_w, sr_out or sr, "PCM_16", {"voice": meta.get("voice")}))
                     stems_info.update(included=True, count=len(pieces))
             info = {"stamp": stamp, "title": meta.get("title", ""), "voice": meta.get("voice"), "language": meta.get("language"),
                     "duration": round(len(audio) / sr, 2), "effects": meta.get("effects") or [], "parent": meta.get("parent"),

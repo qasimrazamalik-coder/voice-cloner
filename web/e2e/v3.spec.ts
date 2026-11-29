@@ -23,10 +23,10 @@ test("guide renders with the Colab button, copyable commands and a working table
   const colab = page.getByRole("link", { name: /Open in Google Colab/ });
   await expect(colab).toHaveAttribute("href", "https://colab.research.google.com/github/qasimrazamalik-coder/voice-cloner/blob/main/notebooks/Voice_Cloner_Colab.ipynb");
   const toc = page.getByRole("navigation", { name: "On this page" });
-  await expect(toc.getByRole("link")).toHaveCount(11);
-  for (const h of ["Start the backend", "Create a voice", "Multi-voice", "Fine-tuning", "Troubleshooting", "Privacy and consent"])
+  await expect(toc.getByRole("link")).toHaveCount(12);
+  for (const h of ["Start the backend", "Create a voice", "Multi-voice", "Fine-tuning", "Troubleshooting", "Privacy and consent", "Staying safe"])
     await expect(page.getByRole("heading", { name: new RegExp(h), level: 2 })).toBeVisible();
-  await expect(page.locator("#start").getByText("python -m voice_cloner api", { exact: true })).toBeVisible();
+  await expect(page.locator("#start").getByText("python -m voice_cloner api --open", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Copy command: start the backend/ })).toBeVisible();
   await toc.getByRole("link", { name: /Troubleshooting/ }).click();
   await expect(page).toHaveURL(/#trouble$/);

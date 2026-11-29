@@ -27,7 +27,7 @@ async function peaks(url: string, signal: AbortSignal): Promise<{ bins: number[]
 }
 
 /** The whole render as a waveform, one coloured band per sentence (green/amber/red by judge score). Click a band to jump to it. */
-export default function Waveform({ src, parts, selected, onSelect }: { src: string; parts: Part[]; selected: number; onSelect: (index: number) => void }) {
+export default function Waveform({ src, parts, selected, onSelect }: { src: string | undefined; parts: Part[]; selected: number; onSelect: (index: number) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
   const [wave, setWave] = useState<{ bins: number[]; duration: number } | null>(null);
@@ -37,6 +37,7 @@ export default function Waveform({ src, parts, selected, onSelect }: { src: stri
 
   useEffect(() => {
     const ac = new AbortController(); setWave(null); setFailed(false);
+    if (!src) return () => ac.abort();
     peaks(src, ac.signal).then(setWave).catch(() => { if (!ac.signal.aborted) setFailed(true); });
     return () => ac.abort();
   }, [src]);

@@ -6,10 +6,12 @@ Everything that touches a model runs as a *job* on a single worker thread (one G
 engine keeps one loaded model and one studio session). A job streams events (progress, log, audio, result) that the
 browser reads over Server-Sent Events: ``POST`` an action → get ``{"job_id"}`` → ``GET /api/jobs/{id}/events``.
 
-This is a single-user, local tool: there is no login, so keep it on 127.0.0.1 unless you put your own auth in front.
+Security model (see SECURITY.md): ``python -m voice_cloner api`` always runs with a pairing key (X-API-Key header, or a
+short-lived signed link from POST /api/sign for <audio>/EventSource/downloads). Key-less mode exists only for --no-key on
+loopback and for the CPU test stub: it answers this computer only and refuses every non-local browser origin.
 """
-import base64, ipaddress, contextvars, hmac, json, os, re, shutil, tempfile, threading, time, types, uuid
-from urllib.parse import urlsplit
+import base64, hashlib, ipaddress, contextvars, hmac, json, logging, os, re, secrets, shutil, tempfile, threading, time, types, uuid
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,9 +22,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from . import __version__
+from . import __version__, disclosure
 from . import engine as E
 from . import rag, routes_audio, routes_captures
+from .guardrails import GuardrailError, check_text, ensure_allowed, require_consent
 
 # ═════════════ jobs: one at a time, events streamed to the browser ═════════════
 JOBS = {}
@@ -36,6 +39,16 @@ FINAL = ("done", "error", "cancelled")
 SESSIONS = {}
 MAX_SESSIONS = 20
 CURRENT_SID = contextvars.ContextVar("vc_sid", default="default")
+CURRENT_CLIENT = contextvars.ContextVar("vc_client", default="local")      # client IP of the request that queues a job
+REQUEST_TMP = contextvars.ContextVar("vc_request_tmp", default=None)       # upload folders made while handling this request
+
+log = logging.getLogger("voice_cloner.api")
+
+
+def max_jobs_per_client():
+    """Queued + running GPU jobs one client may have at once (VOICE_CLONER_MAX_JOBS_PER_CLIENT, default 3)."""
+    try: return max(1, int(os.environ.get("VOICE_CLONER_MAX_JOBS_PER_CLIENT", "3")))
+    except ValueError: return 3
 
 
 class JobCancelled(Exception):
@@ -43,8 +56,8 @@ class JobCancelled(Exception):
 
 
 class Job:
-    def __init__(self, kind, sid="default"):
-        self.id, self.kind, self.status, self.sid = uuid.uuid4().hex[:12], kind, "queued", sid
+    def __init__(self, kind, sid="default", client="local"):
+        self.id, self.kind, self.status, self.sid, self.client = uuid.uuid4().hex[:12], kind, "queued", sid, client
         self.events, self.cond, self.created = [], threading.Condition(), time.time()
         self.result, self.error, self.started, self.finished = None, None, None, None
         self.cancelled, self.future = False, None
@@ -97,9 +110,16 @@ def active_before(job):
 
 
 def submit(kind, fn):
-    """Queue ``fn(job)``; its return value becomes the job result. Exceptions become an ``error`` event."""
-    job = Job(kind, CURRENT_SID.get())
+    """Queue ``fn(job)``; its return value becomes the job result. Exceptions become an ``error`` event.
+    Refuses with 429 when this client already has max_jobs_per_client() jobs queued or running."""
+    client, cap = CURRENT_CLIENT.get(), max_jobs_per_client()
+    job = Job(kind, CURRENT_SID.get(), client)
     with JOBS_LOCK:
+        mine = sum(1 for j in JOBS.values() if j.client == client and j.status in ("queued", "running"))
+        if mine >= cap:
+            for folder in REQUEST_TMP.get() or []: shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(429, f"You already have {mine} job(s) waiting or running (limit {cap} per client). "
+                                     "Wait for one to finish or cancel it, then try again.", headers={"Retry-After": "10"})
         JOBS[job.id] = job
         for old in sorted(JOBS.values(), key=lambda j: j.created)[:-MAX_JOBS]:
             if old.status in FINAL: JOBS.pop(old.id, None)
@@ -190,7 +210,30 @@ def save_upload(upload: UploadFile, folder):
     return path
 
 
-def tmp_folder(): return tempfile.mkdtemp(prefix="vc_up_")
+def tmp_folder():
+    d = tempfile.mkdtemp(prefix="vc_up_")
+    made = REQUEST_TMP.get()
+    if made is not None: made.append(d)          # removed again if the job is refused (per-client job cap)
+    return d
+
+
+def check_choices(model=None, adapter=None):
+    """Only registered speech models and trained adapters may be loaded through the API — never an arbitrary Hugging Face repo
+    or a path (``../``). 400 otherwise."""
+    if model is not None:
+        ok = model == E.AUTO or model in E.MODELS or model in {m["id"] for m in E.MODELS.values()}
+        if not ok: raise HTTPException(400, f"Unknown model. Use {E.AUTO!r} or one of: {', '.join(E.MODELS)} (see GET /api/status).")
+    if adapter is not None and adapter != E.BASE_ONLY and adapter not in E.list_adapters():
+        raise HTTPException(400, f"Unknown adapter. Use {E.BASE_ONLY!r} or a trained adapter from GET /api/status.")
+
+
+def lang_code(language):
+    return E.LANG.get(language)
+
+
+def heard_text(md):
+    """The transcript part of a speak_to_clone status line ("🗣️ **Heard:** …")."""
+    return md.split("**Heard:**", 1)[-1].strip() if md else ""
 
 
 def resolve_choice(quality, style=None):
@@ -347,8 +390,8 @@ class EvalBody(BaseModel):
 class QualityEvalBody(BaseModel):
     voice: str
     language: str = "Urdu"
-    adapter: str = "Base model only"
-    model: str = "Auto"
+    adapter: str = E.BASE_ONLY
+    model: str = E.AUTO
     quality: str = "Final — best quality"
     fallback: bool = True
     label: str = ""
@@ -372,6 +415,17 @@ class ClipFix(BaseModel):
 
 class PronBody(BaseModel):
     rules: str = Field("", max_length=50000)
+
+
+class PairBody(BaseModel):
+    code: str = Field(..., min_length=1, max_length=128)
+
+
+class SignBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paths: list[str] | None = Field(None, max_length=200)
+    path: str | None = Field(None, max_length=2048)
+    expires_in: int = Field(3600, ge=60, le=24 * 3600)      # seconds; default 1 h, at most 24 h
 
 
 # ═════════════ app ═════════════
@@ -416,53 +470,230 @@ class PrivateNetworkAccess:
         return await self.app(inner, receive, send_pna)
 
 
+# ═════════════ signed links (no key in URLs) ═════════════
+SIG_DEFAULT_TTL, SIG_MAX_TTL = 3600, 24 * 3600
+LOCKOUT_FAILS, LOCKOUT_WINDOW, LOCKOUT_SECONDS = 10, 300, 300
+
+
+SIG_UNBOUND_PARAMS = ("sig", "exp", "after")       # `after` is changed by EventSource on reconnect, so it is not signed
+_EXP_RE = re.compile(r"[0-9]{1,12}")
+
+
+def canonical_query(pairs):
+    """The query parameters a signature covers: every (name, value) except sig/exp/after, sorted, URL-encoded."""
+    return urlencode(sorted((k, v) for k, v in pairs if k not in SIG_UNBOUND_PARAMS))
+
+
+def sign_token(key, method, path, exp, query=""):
+    """urlsafe-b64 HMAC-SHA256(key, "METHOD|path|canonical query|exp"); ``path`` is the decoded URL path."""
+    mac = hmac.new(key.encode(), f"{method.upper()}|{path}|{query}|{int(exp)}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
+
+
+def check_signature(key, method, path, sig, exp, now=None, query=""):
+    """"ok" | "expired" | "bad" for a ?sig=&exp= pair on a GET/HEAD request (HEAD uses the GET signature).
+    ``query`` is canonical_query() of the request's parameters."""
+    if not sig or not exp or not _EXP_RE.fullmatch(str(exp)) or len(str(sig)) > 128: return "bad"
+    exp_i = int(exp)
+    want = sign_token(key, "GET" if method.upper() in ("GET", "HEAD") else method, path, exp_i, query)
+    if not hmac.compare_digest(want.encode(), str(sig).encode()): return "bad"
+    now = time.time() if now is None else now
+    if exp_i < now: return "expired"
+    if exp_i > now + SIG_MAX_TTL + 60: return "bad"                   # a valid MAC can only come from us, but cap it anyway
+    return "ok"
+
+
+# ═════════════ one-time pairing codes (the real key never goes in a URL) ═════════════
+PAIR_TTL = 600
+PAIR_CODES, PAIR_USED, PAIR_LOCK = {}, {}, threading.Lock()
+
+
+def new_pair_code(ttl=PAIR_TTL):
+    """A fresh single-use pairing code, valid ``ttl`` seconds. Kept in memory only."""
+    code = secrets.token_urlsafe(16)
+    now = time.time()
+    with PAIR_LOCK:
+        for d in (PAIR_CODES, PAIR_USED):
+            for k in [k for k, t in d.items() if t <= now]: d.pop(k, None)
+        PAIR_CODES[code] = now + ttl
+    return code
+
+
+def redeem_pair_code(code):
+    """"ok" (and the code is spent) | "used" | "bad" (unknown or expired). Constant-time lookup."""
+    now, found = time.time(), None
+    with PAIR_LOCK:
+        for k in list(PAIR_CODES):
+            if hmac.compare_digest(k.encode(), code.encode()): found = k
+        if found and PAIR_CODES[found] > now:
+            del PAIR_CODES[found]; PAIR_USED[found] = now + PAIR_TTL; return "ok"
+        if found: PAIR_CODES.pop(found, None)
+        if any(hmac.compare_digest(k.encode(), code.encode()) for k in PAIR_USED): return "used"
+    return "bad"
+
+
+def is_local_origin(origin):
+    """True for browser origins on this computer (the dev studio on localhost / 127.0.0.1, any port)."""
+    try: host = (urlsplit(origin).hostname or "").lower()
+    except ValueError: return False
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def _is_loopback_client(host):
+    if host in ("testclient", "localhost"): return True          # Starlette's TestClient
+    try: return ipaddress.ip_address((host or "").split("%")[0]).is_loopback
+    except ValueError: return False
+
+
+SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+_DOWNLOAD_TYPES = ("application/zip", "text/plain", "application/x-subrip", "text/srt", "text/vtt")
+
+
+def harden(response, path):
+    """Security headers on every response; no-store on API JSON; attachment for zip/srt/txt downloads (audio stays inline)."""
+    for k, v in SECURITY_HEADERS.items(): response.headers[k] = v
+    if not path.startswith("/api/"): return response
+    ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype in ("application/json", "text/event-stream"): response.headers["Cache-Control"] = "no-store"
+    if ctype in _DOWNLOAD_TYPES and "content-disposition" not in response.headers:
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", path.rstrip("/").rsplit("/", 1)[-1]) or "download"
+        response.headers["Content-Disposition"] = f'attachment; filename="{name}"'
+    return response
+
+
+def _host_of(header):
+    host = (header or "").rsplit("@", 1)[-1]
+    return (host[1:].split("]")[0] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host).lower()
+
+
+def _cross_site_without_origin(request):
+    """A no-cors browser load from another site (<img>, <audio>, <link>…): Sec-Fetch-Site: cross-site and no Origin header."""
+    return request.headers.get("sec-fetch-site", "").lower() == "cross-site" and not request.headers.get("origin")
+
+
 def create_app():
-    app = FastAPI(title="Voice Cloner API", version=__version__)
+    app = FastAPI(title="Voice Cloner API", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     env_cors = os.environ.get("VOICE_CLONER_CORS")
     origins = [o.strip() for o in env_cors.split(",") if o.strip()] if env_cors is not None else default_origins()
     api_key = os.environ.get("VOICE_CLONER_API_KEY", "").strip()
+    if not api_key:
+        # Key-less: only the local studio. A hosted page (or anything compromising it) must never drive this backend.
+        origins = [o for o in origins if is_local_origin(o)]
     max_upload = int(float(os.environ.get("VOICE_CLONER_MAX_UPLOAD_MB", "300")) * 1024 * 1024)
     rate = int(os.environ.get("VOICE_CLONER_RATE", "120"))            # write requests per minute per client
-    hits = defaultdict(deque)
+    hits, pair_hits = defaultdict(deque), defaultdict(deque)
+    fails, locked = defaultdict(deque), {}                             # failed-auth times / lockout end, per client IP
+    warned, last_prune = set(), [time.time()]
     extra_hosts = {h.strip().lower() for h in os.environ.get("VOICE_CLONER_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    app.state.guard_tables = {"hits": hits, "pair_hits": pair_hits, "fails": fails, "locked": locked}   # for tests / diagnostics
+    from .launch import install_log_scrubber
+    install_log_scrubber()
 
     def host_ok(host):
         if host in ("localhost", "testserver") or host.endswith(".localhost") or host in extra_hosts: return True
         try: ipaddress.ip_address(host); return True          # a rebinding attack needs a hostname, never an IP literal
         except ValueError: return False
 
+    def refuse(status, detail, headers=None):
+        return JSONResponse({"detail": detail}, status_code=status, headers=headers)
+
+    def prune(now):
+        """Drop idle per-client entries now and then, so the dicts cannot grow without bound."""
+        if now - last_prune[0] < 60: return
+        last_prune[0] = now
+        for d, age in ((hits, 60), (pair_hits, 60), (fails, LOCKOUT_WINDOW)):
+            for k in [k for k, q in d.items() if not q or now - q[-1] > age]: d.pop(k, None)
+        for k in [k for k, t in locked.items() if t <= now]: locked.pop(k, None)
+
+    def is_locked(ip, now):
+        until = locked.get(ip)
+        return until and until > now
+
+    def locked_response(ip, now):
+        return refuse(429, "Too many wrong API keys from this address. Wait a few minutes, then use the right key.",
+                      {"Retry-After": str(int(locked[ip] - now) + 1)})
+
+    def auth_failed(request, ip, now):
+        """Count a wrong key / bad signature / bad pairing code — except no-cors loads from another site, which any web page
+        can trigger (<img src=…?key=wrong>) and which must not be able to lock the owner out."""
+        if _cross_site_without_origin(request): return
+        q = fails[ip]
+        while q and now - q[0] > LOCKOUT_WINDOW: q.popleft()
+        q.append(now)
+        if len(q) >= LOCKOUT_FAILS:
+            locked[ip] = now + LOCKOUT_SECONDS; q.clear()
+            log.warning("Too many wrong API keys from %s — refusing wrong keys from it for %d minutes", ip, LOCKOUT_SECONDS // 60)
+
+    def failure(request, ip, now, status, detail):
+        if is_locked(ip, now): return locked_response(ip, now)
+        auth_failed(request, ip, now)
+        return refuse(status, detail)
+
+    def authenticate(request, ip, now):
+        """None if the request may pass, else the error response. Valid credentials always pass, even during a lockout;
+        the lockout only short-circuits failures. Missing credentials and expired links are not counted."""
+        header = request.headers.get("x-api-key")
+        if header is not None:
+            if hmac.compare_digest(header.strip().encode(), api_key.encode()): return None
+            return failure(request, ip, now, 401, "API key missing or wrong")
+        qp = request.query_params
+        if request.method in ("GET", "HEAD") and (qp.get("sig") or qp.get("exp")):
+            query = canonical_query(parse_qsl(request.scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True))
+            verdict = check_signature(api_key, request.method, request.scope["path"], qp.get("sig"), qp.get("exp"), now, query)
+            if verdict == "ok": return None
+            if verdict == "expired": return refuse(401, "This link has expired. Ask the backend for a new one (POST /api/sign).")
+            return failure(request, ip, now, 401, "Invalid link signature")
+        if qp.get("key") is not None:                     # deprecated: keys in URLs leak into history, logs and Referer
+            if "key-in-url" not in warned:
+                warned.add("key-in-url")
+                log.warning("A client sent the API key in the URL (?key=). This is deprecated and will stop working in a "
+                            "future release: send the X-API-Key header, or use signed links from POST /api/sign.")
+            if hmac.compare_digest(qp.get("key", "").encode(), api_key.encode()): return None
+            return failure(request, ip, now, 401, "API key missing or wrong")
+        return refuse(401, "API key missing or wrong")
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path = request.url.path
+        path = request.scope["path"]
+        ip = request.client.host if request.client else "?"
         if request.method != "OPTIONS" and path.startswith("/api/") and path != "/api/health":
+            now = time.time(); prune(now)
+            host = _host_of(request.headers.get("host"))
+            if not host_ok(host):              # DNS rebinding: checked with and without a key
+                return harden(refuse(403, f"Host {host!r} is not allowed. Use localhost / an IP address, or list the name in "
+                                          "VOICE_CLONER_ALLOWED_HOSTS."), path)
             if not api_key:
-                # No key: the only defences against a web page poking the local API are the Host and Origin checks.
-                host = (request.headers.get("host") or "").rsplit("@", 1)[-1]
-                host = (host[1:].split("]")[0] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host).lower()
-                if not host_ok(host):
-                    return JSONResponse({"detail": f"Host {host!r} is not allowed. Use localhost / an IP address, set VOICE_CLONER_API_KEY, "
-                                                   "or list the name in VOICE_CLONER_ALLOWED_HOSTS."}, status_code=403)
+                if not _is_loopback_client(ip):
+                    return harden(refuse(403, "This backend runs without a key, so it only answers this computer. "
+                                              "Start it normally (python -m voice_cloner api) to get a pairing key."), path)
                 origin = request.headers.get("origin")
-                if origin and request.method not in ("GET", "HEAD") and origin not in origins \
-                        and urlsplit(origin).netloc.lower() != (request.headers.get("host") or "").lower():
-                    return JSONResponse({"detail": "Cross-origin request refused. Add the site to VOICE_CLONER_CORS to allow it."}, status_code=403)
-            if api_key:
-                given = request.headers.get("x-api-key") or request.query_params.get("key") or ""
-                if not hmac.compare_digest(given.encode(), api_key.encode()):
-                    return JSONResponse({"detail": "API key missing or wrong"}, status_code=401)
+                if (origin and not is_local_origin(origin)) or _cross_site_without_origin(request):
+                    return harden(refuse(403, "This backend runs without a key, so it only accepts the studio running on this "
+                                              "computer (localhost / 127.0.0.1). Start it with a key (the default: python -m "
+                                              "voice_cloner api) and use the connect link it prints."), path)
+            elif path == "/api/pair" and request.method == "POST":
+                q = pair_hits[ip]                         # open endpoint: its own small rate limit (bad codes also count to lockout)
+                while q and now - q[0] > 60: q.popleft()
+                if len(q) >= 10: return harden(refuse(429, "Too many pairing attempts — wait a minute.", {"Retry-After": "30"}), path)
+                q.append(now)
+            else:
+                denied = authenticate(request, ip, now)
+                if denied is not None: return harden(denied, path)
             if request.method in ("POST", "PUT", "DELETE"):
                 try: declared = int(request.headers.get("content-length") or 0)
-                except ValueError: return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
+                except ValueError: return harden(refuse(400, "Bad Content-Length"), path)
                 if declared > max_upload:
-                    return JSONResponse({"detail": f"Upload too large (limit {max_upload // 2**20} MB)"}, status_code=413)
-                q, now = hits[request.client.host if request.client else "?"], time.time()
+                    return harden(refuse(413, f"Upload too large (limit {max_upload // 2**20} MB)"), path)
+                q = hits[ip]
                 while q and now - q[0] > 60: q.popleft()
                 if len(q) >= rate:
-                    return JSONResponse({"detail": "Too many requests — slow down"}, status_code=429, headers={"Retry-After": "10"})
+                    return harden(refuse(429, "Too many requests — slow down", {"Retry-After": "10"}), path)
                 q.append(now)
         sid = request.headers.get("x-session") or request.query_params.get("session") or "default"
         CURRENT_SID.set(sid if SAFE_ID.fullmatch(sid) else "default")
-        return await call_next(request)
+        CURRENT_CLIENT.set(ip)
+        REQUEST_TMP.set([])
+        return harden(await call_next(request), path)
 
     # CORS goes on last so it is the outermost layer: even a 401/429 reaches the browser as a readable error.
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
@@ -471,6 +702,64 @@ def create_app():
 
     @app.get("/api/health")
     def health(): return {"ok": True, "auth_required": bool(api_key), "version": __version__}
+
+    @app.post("/api/pair")
+    def pair(b: PairBody, request: Request):
+        """Exchange a one-time pairing code (from the connect link) for the API key. Open endpoint; each code works once."""
+        if not api_key: raise HTTPException(409, "This backend runs without a key, so there is nothing to pair.")
+        ip, now = request.client.host if request.client else "?", time.time()
+        verdict = redeem_pair_code(b.code)
+        if verdict == "ok":
+            log.info("A device paired with a one-time code")
+            return {"key": api_key}
+        if is_locked(ip, now): return locked_response(ip, now)
+        auth_failed(request, ip, now)
+        if verdict == "used": raise HTTPException(410, "This pairing code was already used. Make a new one (Settings → pair "
+                                                       "another device, or restart the backend) — or enter the API key by hand.")
+        raise HTTPException(401, "This pairing code is wrong or has expired (codes work once, for 10 minutes).")
+
+    @app.post("/api/pair/new")
+    def pair_new(request: Request):
+        """A fresh one-time pairing code (needs the key), e.g. to connect another device from Settings."""
+        if not api_key: raise HTTPException(409, "This backend runs without a key, so there is nothing to pair.")
+        from .launch import connect_link
+        code = new_pair_code()
+        out = {"code": code, "expires_in": PAIR_TTL}
+        ui = os.environ.get("VOICE_CLONER_UI")
+        ui = HOSTED_UI if ui is None else ui.strip()
+        if ui:
+            try: out["link"] = connect_link(ui, str(request.base_url), pair=code)
+            except ValueError: pass
+        return out
+
+    def gettable(path):
+        from starlette.routing import Match
+        scope = {"type": "http", "path": path, "method": "GET", "root_path": "", "query_string": b"", "headers": []}
+        return any(r.matches(scope)[0] == Match.FULL for r in app.router.routes)
+
+    @app.post("/api/sign")
+    def sign(b: SignBody):
+        """Short-lived signed URLs for GET paths, so <audio src>, EventSource and downloads never carry the key."""
+        wanted = list(b.paths or []) + ([b.path] if b.path else [])
+        if not wanted: raise HTTPException(400, "Give 'paths' (a list of /api/... paths) or 'path'.")
+        if len(wanted) > 200: raise HTTPException(400, "At most 200 paths per request.")
+        exp = int(time.time()) + b.expires_in
+        urls = {}
+        for raw in wanted:
+            if not isinstance(raw, str) or len(raw) > 2048 or not raw.startswith("/api/") or "#" in raw or "\\" in raw:
+                raise HTTPException(400, f"Not a signable path: {str(raw)[:80]!r} (must start with /api/)")
+            p, _, query = raw.partition("?")
+            decoded = unquote(p)
+            if ".." in decoded.split("/") or decoded in ("/api/sign", "/api/pair", "/api/pair/new") or not gettable(decoded):
+                raise HTTPException(400, f"Not a signable path: {raw[:80]!r} (no GET endpoint has this address)")
+            params = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in ("sig", "exp", "key")]
+            if api_key:
+                tok = sign_token(api_key, "GET", decoded, exp, canonical_query(params))
+                params += [("sig", tok), ("exp", str(exp))]
+            urls[raw] = p + ("?" + urlencode(params) if params else "")
+        out = {"urls": urls, "exp": exp if api_key else None}
+        if b.path and not b.paths: out["url"] = urls[b.path]
+        return out
 
     # ---------- meta ----------
     @app.get("/api/status")
@@ -552,14 +841,19 @@ def create_app():
 
     # ---------- voices ----------
     @app.get("/api/voices")
-    def voices(): return {"voices": E.list_voices()}
+    def voices():
+        names = E.list_voices()
+        # consent: true when the voice was created with the "I own this voice / have permission" confirmation (older voices: false)
+        return {"voices": names, "consent": {n: bool(E.voice_meta(n).get("consent")) for n in names}}
 
     @app.get("/api/voices/{name}")
     def voice(name: str):
         safe_id(name)
         if name not in E.list_voices(): raise HTTPException(404, "No such voice")
         txt = open(f"{E.VOICES}/{name}/ref.txt", encoding="utf-8").read().strip() if os.path.exists(f"{E.VOICES}/{name}/ref.txt") else ""
-        return {"name": name, "text": txt, "quality": E.analyze_reference(f"{E.VOICES}/{name}/ref.wav"), "audio": f"/api/voices/{name}/audio"}
+        meta = E.voice_meta(name)
+        return {"name": name, "text": txt, "quality": E.analyze_reference(f"{E.VOICES}/{name}/ref.wav"), "audio": f"/api/voices/{name}/audio",
+                "consent": bool(meta.get("consent")), "consent_at": meta.get("consent_at")}
 
     @app.get("/api/voices/{name}/audio")
     def voice_audio(name: str):
@@ -575,20 +869,23 @@ def create_app():
 
     @app.post("/api/voices")
     def create_voice(name: str = Form(...), language: str = Form("Urdu"), ref_text: str = Form(""), denoise: bool = Form(True),
-                     file: UploadFile = File(...)):
+                     consent: bool = Form(False), file: UploadFile = File(...)):
+        require_consent(consent)
         if language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
         if not E.safe_name(name): raise HTTPException(400, "Give the voice a name")
         folder = tmp_folder(); path = save_upload(file, folder)
 
         def run(job):
-            try: return {"message": E.save_voice(name, path, ref_text, language, denoise), "voices": E.list_voices()}
+            try:
+                msg = E.save_voice(name, path, ref_text, language, denoise); E.record_consent(name)
+                return {"message": msg, "voices": E.list_voices()}
             finally: shutil.rmtree(folder, ignore_errors=True)
         return {"job_id": submit("save_voice", run).id}
 
     # ---------- studio ----------
     @app.post("/api/generate")
     def generate(b: GenerateBody):
-        safe_id(b.voice, "voice")
+        safe_id(b.voice, "voice"); check_choices(b.model, b.adapter); check_text(b.text, lang=lang_code(b.language))
         q = resolve_choice(b.quality)
 
         def run(job):
@@ -600,6 +897,8 @@ def create_app():
     @app.post("/api/multi")
     def multi(b: MultiBody):
         q = resolve_choice(b.quality)
+        check_choices(b.model, b.adapter)
+        check_text(b.text, *[l.text for l in (b.lines or [])], lang=lang_code(b.language))
         names = b.voices if b.mode == "simultaneous" else [l.voice for l in b.lines]
         have = set(E.list_voices())
         for n in names:
@@ -632,6 +931,7 @@ def create_app():
         chunks = SESSIONS.get(CURRENT_SID.get(), {}).get("chunks")
         if not chunks: raise HTTPException(409, "Generate something first")
         if b.index > len(chunks): raise HTTPException(400, "No such part")
+        check_text(b.text, lang=SESSIONS.get(CURRENT_SID.get(), {}).get("lang"))
 
         def run(job):
             wav, _, _, _ = E.studio_retake(str(b.index), b.text, progress=progress_cb(job))
@@ -653,11 +953,12 @@ def create_app():
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(int(E.SR)); w.writeframes(np.asarray(pcm).tobytes())
-        return StreamingResponse(io.BytesIO(buf.getvalue()), media_type="audio/wav")
+        data = disclosure.tag_wav_bytes(buf.getvalue(), SESSIONS.get(CURRENT_SID.get(), {}).get("voice_name"))
+        return StreamingResponse(io.BytesIO(data), media_type="audio/wav")
 
     @app.post("/api/batch")
     def batch(b: BatchBody):
-        safe_id(b.voice, "voice")
+        safe_id(b.voice, "voice"); check_choices(b.model, b.adapter); check_text(b.scripts, lang=lang_code(b.language))
         q = resolve_choice(b.quality)
 
         def run(job):
@@ -669,7 +970,7 @@ def create_app():
     # ---------- live streaming (text → voice, speech → voice) ----------
     @app.post("/api/live")
     def live(b: LiveBody):
-        safe_id(b.voice, "voice")
+        safe_id(b.voice, "voice"); check_choices(b.model, b.adapter); check_text(b.text, lang=lang_code(b.language))
 
         def run(job):
             n = 0
@@ -681,7 +982,7 @@ def create_app():
     @app.post("/api/live/speak")
     def speak(voice: str = Form(...), in_lang: str = Form("Auto"), out_mode: str = Form("Same language"), adapter: str = Form(E.BASE_ONLY),
               model: str = Form(E.AUTO), fast: bool = Form(True), denoise: bool = Form(True), file: UploadFile = File(...)):
-        safe_id(voice, "voice")
+        safe_id(voice, "voice"); check_choices(model, adapter)
         if in_lang not in ("Auto", "Urdu", "English"): raise HTTPException(400, "in_lang must be Auto, Urdu or English")
         folder = tmp_folder(); path = save_upload(file, folder)
 
@@ -689,7 +990,11 @@ def create_app():
             try:
                 heard = ""
                 for md, chunk in E.speak_to_clone(path, voice, None, "", in_lang, out_mode, adapter, denoise, fast, model):
-                    if md != heard: heard = md; job.emit("heard", text=md)
+                    if md != heard:
+                        heard = md
+                        # the transcript is checked before anything is synthesised (the first item carries no audio)
+                        ensure_allowed(heard_text(md), lang="en" if out_mode.startswith("English") else None)
+                        job.emit("heard", text=md)
                     job.check()
                     if chunk is not None: pcm_event(job, chunk)
                 return {"heard": heard}
@@ -702,7 +1007,8 @@ def create_app():
 
     @app.post("/api/datasets/prepare")
     def prepare(name: str = Form(...), language: str = Form("Urdu"), denoise: bool = Form(True), min_len: float = Form(3.0),
-                max_len: float = Form(15.0), files: list[UploadFile] = File(...)):
+                max_len: float = Form(15.0), consent: bool = Form(False), files: list[UploadFile] = File(...)):
+        require_consent(consent)          # preparing a dataset also saves a voice reference to the library
         if language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
         if not E.safe_name(name): raise HTTPException(400, "Give the voice a name")
         folder = tmp_folder(); paths = [save_upload(f, folder) for f in files]
@@ -712,6 +1018,7 @@ def create_app():
                 summary, rows = "", []
                 for log, summary, rows in E.prepare_dataset(name, language, paths, denoise, min_len, max_len):
                     job.emit("log", text=log)
+                E.record_consent(name)
                 return {"summary": summary, "clips": [{"id": r[0], "sec": r[1], "text": r[2]} for r in rows], "name": E.safe_name(name)}
             finally: shutil.rmtree(folder, ignore_errors=True)
         return {"job_id": submit("prepare", run).id}
@@ -787,7 +1094,7 @@ def create_app():
 
     @app.post("/api/eval")
     def eval_run(b: QualityEvalBody):
-        safe_id(b.voice, "voice")
+        safe_id(b.voice, "voice"); check_choices(b.model, b.adapter)
         if b.language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
         q = resolve_choice(b.quality)
 
@@ -814,7 +1121,9 @@ def create_app():
         safe_id(name, "voice"); return {"candidates": EV.list_candidates(name)}
 
     @app.post("/api/voices/{name}/candidates")
-    def candidate_add(name: str, language: str = Form("Urdu"), text: str = Form(""), file: UploadFile = File(...)):
+    def candidate_add(name: str, language: str = Form("Urdu"), text: str = Form(""), consent: bool = Form(False),
+                      file: UploadFile = File(...)):
+        require_consent(consent)          # a candidate can become the voice's reference (apply), so it is a voice clip too
         safe_id(name, "voice")
         if language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
         folder = tmp_folder(); path = save_upload(file, folder)
@@ -832,8 +1141,10 @@ def create_app():
     @app.post("/api/voices/{name}/candidates/{cid}/apply")
     def candidate_apply(name: str, cid: str):
         safe_id(name, "voice"); safe_id(cid, "candidate")
-        try: return {"message": EV.apply_candidate(name, cid)}
+        try: msg = EV.apply_candidate(name, cid)
         except ValueError as e: raise HTTPException(400, str(e))
+        E.record_consent(name)        # the new reference was uploaded with consent (candidates require it): record it afresh
+        return {"message": msg}
 
     # ---------- v2 modules: assistant (RAG), export + effects, captures + profiles + agent speak ----------
     # Registered BEFORE the history routes below, because /api/history/{stamp}/export must win over /api/history/{stamp}/{ext}.

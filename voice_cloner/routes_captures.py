@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from . import captures as C
+from .guardrails import check_text, require_consent
 from . import profiles as P
 
 CLIENT_RE = re.compile(r"^[\w\-.]{1,60}$")
@@ -29,6 +30,7 @@ class PromoteBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
     language: str = Field("Urdu", pattern="^(Urdu|English)$")
     denoise: bool = True
+    consent: bool = False          # must be true: "I own this voice or have the speaker's permission"
 
 
 class SpeakBody(BaseModel):
@@ -151,6 +153,7 @@ def register(app, ctx):
 
     @app.post("/api/captures/{cid}/promote")
     def promote(cid: str, b: PromoteBody):
+        require_consent(b.consent)
         cap_id(cid)
         if not E.safe_name(b.name): raise HTTPException(400, "Give the voice a name")
         try: rec = C.get(cid); path = C.audio_path(cid)
@@ -161,7 +164,8 @@ def register(app, ctx):
 
         def run(job):
             ctx.progress_cb(job)(0.1, "Saving voice…")
-            return {"message": E.save_voice(b.name, path, transcript, b.language, b.denoise), "voices": E.list_voices()}
+            msg = E.save_voice(b.name, path, transcript, b.language, b.denoise); E.record_consent(b.name)
+            return {"message": msg, "voices": E.list_voices()}
         return {"job_id": ctx.submit("save_voice", run).id}
 
     # ---------- voice bundles ----------
@@ -175,13 +179,15 @@ def register(app, ctx):
         return Response(data, media_type="application/zip", headers={"Content-Disposition": disp})
 
     @app.post("/api/voices/import")
-    def import_voice(file: UploadFile = File(...), overwrite: bool = Form(False)):
+    def import_voice(file: UploadFile = File(...), overwrite: bool = Form(False), consent: bool = Form(False)):
+        require_consent(consent)
         folder = ctx.tmp_folder()
         try:
             path = ctx.save_upload(file, folder)
             hint = os.path.splitext(os.path.basename(file.filename or ""))[0]
             hint = re.sub(r"^voice-", "", hint)
             name = P.import_voice_zip(path, overwrite=overwrite, name_hint=hint)
+            E.record_consent(name)
             return {"name": name, "voices": E.list_voices()}
         except P.ProfileError as e: raise fail(e)
         finally: shutil.rmtree(folder, ignore_errors=True)
@@ -253,6 +259,7 @@ def register(app, ctx):
 
     @app.post("/api/speak")
     def speak(b: SpeakBody):
+        check_text(b.text, lang=E.LANG.get(b.language))
         voice = resolve_speak_voice(b)
         q = quality_choice(b.quality)
 

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { asset, get, HistoryItem } from "@/lib/api";
+import { get, HistoryItem } from "@/lib/api";
+import { AiNotice, AssetAudio, AssetLink } from "@/components/Asset";
 import EffectsPanel from "@/components/EffectsPanel";
 import ExportMenu from "@/components/ExportMenu";
 import { Card, ErrorBox } from "@/components/ui";
@@ -15,11 +16,12 @@ function Entry({ h }: { h: HistoryItem }) {
         <h3 dir="auto" className="urdu text-base">{h.title || h.stamp}</h3>
         <span dir="auto" className="text-xs text-mute">{h.stamp} · {h.language} · {h.duration ? `${h.duration.toFixed(1)}s` : ""} · {h.voice}{h.adapter && !h.adapter.startsWith("(") ? ` · ${h.adapter}` : ""}</span>
       </div>
-      {h.files.wav && <audio controls preload="none" className="mt-3 w-full" src={asset(h.files.wav)} />}
+      {h.files.wav && <AssetAudio controls preload="none" className="mt-3 w-full" path={h.files.wav} />}
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        {Object.entries(h.files).map(([k, u]) => <a key={k} href={asset(u)} download className="text-accent underline">{k.toUpperCase()}</a>)}
+        {Object.entries(h.files).map(([k, u]) => <AssetLink key={k} path={u} download className="text-accent underline">{k.toUpperCase()}</AssetLink>)}
         <ExportMenu stamp={h.stamp} hasSrt={!!h.files.srt} />
       </div>
+      <AiNotice className="mt-2" />
       <details onToggle={e => setFx(e.currentTarget.open)} className="mt-3 rounded-lg border border-line">
         <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium sm:min-h-10">{t.history.effects}</summary>
         <div className="border-t border-line p-3 sm:p-4">{fx && <EffectsPanel stamp={h.stamp} />}</div>

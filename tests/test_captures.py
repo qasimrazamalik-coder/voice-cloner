@@ -231,17 +231,17 @@ def test_retranscribe_updates_capture(client, jobs, env, monkeypatch):
 
 def test_promote_creates_voice_and_refuses_empty_transcript(client, jobs, env):
     cid = make_capture(client, jobs)["id"]
-    j = run_job(client, jobs, client.post(f"/api/captures/{cid}/promote", json={"name": "My Voice!", "language": "English", "denoise": False}))
+    j = run_job(client, jobs, client.post(f"/api/captures/{cid}/promote", json={"name": "My Voice!", "language": "English", "denoise": False, "consent": True}))
     assert j["status"] == "done", j
     assert "My_Voice" in j["result"]["voices"] and "My_Voice" in j["result"]["message"]
     d = f"{env.E.VOICES}/My_Voice"
     assert open(f"{d}/ref.txt", encoding="utf-8").read() == "hello there second part" and os.path.exists(f"{d}/ref.wav")
     client.put(f"/api/captures/{cid}", json={"text": "   "})
-    r = client.post(f"/api/captures/{cid}/promote", json={"name": "other", "language": "English", "denoise": True})
+    r = client.post(f"/api/captures/{cid}/promote", json={"name": "other", "language": "English", "denoise": True, "consent": True})
     assert r.status_code == 400 and "Edit the text first" in r.json()["detail"]
     assert "other" not in env.E.list_voices()
-    assert client.post("/api/captures/zzz/promote", json={"name": "o", "language": "English", "denoise": True}).status_code == 404
-    assert client.post(f"/api/captures/{cid}/promote", json={"name": "!!!", "language": "English", "denoise": True}).status_code == 400
+    assert client.post("/api/captures/zzz/promote", json={"name": "o", "language": "English", "denoise": True, "consent": True}).status_code == 404
+    assert client.post(f"/api/captures/{cid}/promote", json={"name": "!!!", "language": "English", "denoise": True, "consent": True}).status_code == 400
 
 
 # ───────────── voice bundles ─────────────
@@ -282,7 +282,7 @@ def test_export_import_round_trip_keeps_hash(client, env):
     assert meta["ref_sha256"] == hashlib.sha256(z.read("ref.wav")).hexdigest()
     before = sha(f"{env.E.VOICES}/alice/ref.wav")
     shutil.rmtree(f"{env.E.VOICES}/alice")
-    imp = client.post("/api/voices/import", files={"file": ("voice-alice.zip", r.content)}, data={"overwrite": "false"})
+    imp = client.post("/api/voices/import", files={"file": ("voice-alice.zip", r.content)}, data={"overwrite": "false", "consent": "true"})
     assert imp.status_code == 200 and imp.json() == {"name": "alice", "voices": ["alice"]}
     assert sha(f"{env.E.VOICES}/alice/ref.wav") == before
     assert open(f"{env.E.VOICES}/alice/ref.txt", encoding="utf-8").read() == "مرحبا hello"
@@ -304,10 +304,10 @@ def test_import_overwrite_semantics(client, env):
     add_voice(env, "bob", "first", seconds=1.0)
     blob = client.get("/api/voices/bob/export").content
     add_voice(env, "bob", "second", seconds=3.0)
-    r = client.post("/api/voices/import", files={"file": ("v.zip", blob)})
+    r = client.post("/api/voices/import", files={"file": ("v.zip", blob)}, data={"consent": "true"})
     assert r.status_code == 409 and "overwrite" in r.json()["detail"]
     assert open(f"{env.E.VOICES}/bob/ref.txt").read() == "second"
-    r = client.post("/api/voices/import", files={"file": ("v.zip", blob)}, data={"overwrite": "true"})
+    r = client.post("/api/voices/import", files={"file": ("v.zip", blob)}, data={"overwrite": "true", "consent": "true"})
     assert r.status_code == 200 and r.json()["name"] == "bob"
     assert open(f"{env.E.VOICES}/bob/ref.txt").read() == "first" and not os.path.exists(f"{env.E.VOICES}/bob/prompt.pt")
     assert not [d for d in os.listdir(env.E.VOICES) if ".old-" in d]
@@ -316,7 +316,7 @@ def test_import_overwrite_semantics(client, env):
 def test_import_sanitises_voice_name(client, env, tmp_path):
     ref = wav_bytes(1.0)
     p = make_zip(str(tmp_path / "n.zip"), {"ref.wav": ref}, {"schema": 1, "name": "../../Evil Name!", "ref_sha256": hashlib.sha256(ref).hexdigest()})
-    r = client.post("/api/voices/import", files={"file": ("n.zip", open(p, "rb").read())})
+    r = client.post("/api/voices/import", files={"file": ("n.zip", open(p, "rb").read())}, data={"consent": "true"})
     assert r.status_code == 200, r.text
     assert r.json()["name"] == "Evil_Name"
     assert os.listdir(env.E.VOICES) == ["Evil_Name"]
@@ -362,7 +362,7 @@ def test_malicious_zips_rejected_without_writing_outside_voices(client, env, tmp
     for label, path in cases.items():
         with pytest.raises(profiles.ProfileError):
             profiles.import_voice_zip(path)
-        r = client.post("/api/voices/import", files={"file": (f"{label}.zip", open(path, "rb").read())})
+        r = client.post("/api/voices/import", files={"file": (f"{label}.zip", open(path, "rb").read())}, data={"consent": "true"})
         assert r.status_code == 400 and r.json()["detail"], label
         assert env.E.list_voices() == [], label
     assert snapshot(env.home) == before_home                       # nothing at all was left behind
@@ -374,7 +374,7 @@ def test_failed_overwrite_keeps_existing_voice(client, env, tmp_path):
     add_voice(env, "keeper", "orig")
     ref = wav_bytes(1.0)
     p = make_zip(str(tmp_path / "bad.zip"), {"ref.wav": ref}, {"schema": 1, "name": "keeper", "ref_sha256": "f" * 64})
-    r = client.post("/api/voices/import", files={"file": ("bad.zip", open(p, "rb").read())}, data={"overwrite": "true"})
+    r = client.post("/api/voices/import", files={"file": ("bad.zip", open(p, "rb").read())}, data={"overwrite": "true", "consent": "true"})
     assert r.status_code == 400 and open(f"{env.E.VOICES}/keeper/ref.txt").read() == "orig"
 
 

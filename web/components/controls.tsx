@@ -69,3 +69,14 @@ export function Check({ checked, onChange, label, className }: { checked: boolea
   );
 }
 export const tall = "min-h-11 sm:min-h-0";
+
+/** The required "I have the right to clone this voice" checkbox shown wherever a voice is created, imported or promoted. */
+export function Consent({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  const { t } = useT();
+  return (
+    <label data-testid="consent" className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-raise/60 p-3 text-sm leading-snug">
+      <input type="checkbox" required checked={checked} onChange={e => onChange(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--color-accent)]" />
+      <span>{t.common.consent}</span>
+    </label>
+  );
+}

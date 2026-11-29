@@ -10,11 +10,15 @@ export function wavBytes(seconds = 8, sr = 24000): Buffer {
   return Buffer.concat([h, data]);
 }
 
+/** The consent checkbox every voice-creating form shows (English label). */
+export const CONSENT = /I own this voice or have the speaker’s clear permission/;
+
 /** Creates a voice through the Voices page. Safe to call again: the API replaces a voice with the same name. */
 export async function createVoice(page: Page, name = "e2e-voice") {
   await page.goto("/voices");
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.locator('input[type="file"]').first().setInputFiles({ name: "ref.wav", mimeType: "audio/wav", buffer: wavBytes() });
+  await page.getByRole("checkbox", { name: CONSENT }).first().check();
   await page.getByRole("button", { name: "Save voice" }).click();
   await page.getByText(/saved|✅/i).first().waitFor();
   return name;

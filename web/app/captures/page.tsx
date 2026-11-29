@@ -1,13 +1,14 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asset, Capture, get, send, TranscribeLanguage, TranscribeResult, upload } from "@/lib/api";
+import { Capture, get, send, TranscribeLanguage, TranscribeResult, upload } from "@/lib/api";
 import { sendToStudio } from "@/lib/draft";
 import { clock, Recording, useRecorder } from "@/lib/useRecorder";
 import { useJob } from "@/lib/useJob";
 import { useApp } from "@/lib/store";
 import { show, useT } from "@/lib/i18n";
-import { Check, ConfirmButton, LevelMeter, SmallButton, btn, tall } from "@/components/controls";
+import { AssetAudio } from "@/components/Asset";
+import { Check, ConfirmButton, Consent, LevelMeter, SmallButton, btn, tall } from "@/components/controls";
 import { Button, Card, ErrorBox, Field, Input, Progress, Select, cx } from "@/components/ui";
 
 const CAP = 30 * 60;
@@ -35,6 +36,7 @@ function CaptureRow({ c, onChanged, onGone }: { c: Capture; onChanged: () => voi
   const [vName, setVName] = useState("");
   const [vLang, setVLang] = useState<"Urdu" | "English">(c.language === "English" || c.language === "en" ? "English" : "Urdu");
   const [denoise, setDenoise] = useState(true);
+  const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -73,7 +75,7 @@ function CaptureRow({ c, onChanged, onGone }: { c: Capture; onChanged: () => voi
             <Star on={c.favorite} />{x.favorite}
           </button>
         </div>
-        <audio controls preload="none" className="mt-3 w-full" src={asset(`/api/captures/${encodeURIComponent(c.id)}/audio`)} aria-label={x.audioOf(label)} />
+        <AssetAudio controls preload="none" className="mt-3 w-full" path={`/api/captures/${encodeURIComponent(c.id)}/audio`} aria-label={x.audioOf(label)} />
         <label className="mt-3 block text-xs text-mute">
           <span className="mb-1.5 block font-medium">{x.transcript}</span>
           <textarea value={text} onChange={e => setText(e.target.value)} dir="auto" rows={3} placeholder={x.noSpeechPh}
@@ -105,14 +107,15 @@ function CaptureRow({ c, onChanged, onGone }: { c: Capture; onChanged: () => voi
           </form>
         )}
         {panel === "voice" && (
-          <form className="mt-3 space-y-3 rounded-lg border border-line bg-raise/60 p-3" onSubmit={e => { e.preventDefault(); void promote.start(() => send(`/api/captures/${encodeURIComponent(c.id)}/promote`, { name: vName.trim(), language: vLang, denoise })); }}>
+          <form className="mt-3 space-y-3 rounded-lg border border-line bg-raise/60 p-3" onSubmit={e => { e.preventDefault(); void promote.start(() => send(`/api/captures/${encodeURIComponent(c.id)}/promote`, { name: vName.trim(), language: vLang, denoise, consent: true })); }}>
             <p className="text-xs text-mute">{x.voiceIntro}</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={x.voiceName}><Input value={vName} onChange={e => setVName(e.target.value)} className={tall} placeholder={x.namePh} dir="auto" /></Field>
               <Field label={x.clipLang}><Select value={vLang} onChange={e => setVLang(e.target.value as "Urdu" | "English")} className={tall}><option value="Urdu">{show(t.lang, "Urdu")}</option><option value="English">{show(t.lang, "English")}</option></Select></Field>
             </div>
             <Check checked={denoise} onChange={setDenoise} label={x.clean} />
-            <button type="submit" className={btn("accent")} disabled={!vName.trim() || promote.running}>{promote.running ? x.creating : x.create}</button>
+            <Consent checked={consent} onChange={setConsent} />
+            <button type="submit" className={btn("accent")} disabled={!vName.trim() || !consent || promote.running}>{promote.running ? x.creating : x.create}</button>
           </form>
         )}
         {job && <div className="mt-3"><Progress frac={job.frac} desc={job.desc} running={job.running} onCancel={job.cancel} cancelling={job.cancelling} /></div>}

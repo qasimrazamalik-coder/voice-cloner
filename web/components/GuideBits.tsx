@@ -23,10 +23,10 @@ export const C = ({ children }: { children: ReactNode }) => <code dir="ltr" clas
 export const Tip = ({ children }: { children: ReactNode }) => <p className="rounded-lg border border-accent/30 bg-accent-dim/20 px-3 py-2 text-sm">{children}</p>;
 export const Warn = ({ children }: { children: ReactNode }) => <p className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">{children}</p>;
 export const A = ({ href, children }: { href: string; children: ReactNode }) =>
-  href.startsWith("/") || href.startsWith("#") ? <Link href={href} className="text-accent underline">{children}</Link> : <a href={href} target="_blank" rel="noreferrer" className="text-accent underline">{children}</a>;
+  href.startsWith("/") || href.startsWith("#") ? <Link href={href} className="text-accent underline">{children}</Link> : <a href={href} target="_blank" rel="noreferrer noopener" className="text-accent underline">{children}</a>;
 export const H3 = ({ children, first }: { children: ReactNode; first?: boolean }) => <h3 className={first ? "pt-1 font-semibold" : "pt-3 font-semibold"}>{children}</h3>;
 export const ColabButton = ({ href, children }: { href: string; children: ReactNode }) => (
-  <a href={href} target="_blank" rel="noreferrer" className="inline-flex min-h-12 items-center gap-2 rounded-lg bg-accent px-5 text-base font-semibold text-ink hover:brightness-110">
+  <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex min-h-12 items-center gap-2 rounded-lg bg-accent px-5 text-base font-semibold text-ink hover:brightness-110">
     {children} <span aria-hidden>↗</span>
   </a>
 );

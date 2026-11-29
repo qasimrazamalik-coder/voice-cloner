@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bindings, DOCS_URL, apiBase, get, getApiKey, send, setApiBase, setApiKey } from "@/lib/api";
-import { ConfirmButton, CopyButton, btn, tall } from "@/components/controls";
+import { Bindings, DOCS_URL, apiBase, forgetBackend, get, getApiKey, pairLink, send, setApiBase, setApiKey } from "@/lib/api";
+import { ConfirmButton, CopyButton, SmallButton, btn, tall } from "@/components/controls";
 import { useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import { useT } from "@/lib/i18n";
@@ -34,8 +34,32 @@ function Mcp() {
           </li>
         ); })}
       </ul>
-      <p className="mt-5 text-xs text-mute">{x.mcpFoot1}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">python</code>{x.mcpFoot2}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">which python</code>{x.mcpFoot3}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">VOICE_CLONER_API</code>{x.mcpFoot4}<a href={`${DOCS_URL}/MCP.md`} target="_blank" rel="noreferrer" className="text-accent underline">docs/MCP.md</a>.</p>
+      <p className="mt-5 text-xs text-mute">{x.mcpFoot1}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">python</code>{x.mcpFoot2}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">which python</code>{x.mcpFoot3}<code dir="ltr" className="rounded bg-raise px-1 py-0.5">VOICE_CLONER_API</code>{x.mcpFoot4}<a href={`${DOCS_URL}/MCP.md`} target="_blank" rel="noreferrer noopener" className="text-accent underline">docs/MCP.md</a>.</p>
     </Card>
+  );
+}
+
+function PairDevice() {
+  const { t } = useT(); const x = t.settings;
+  const [link, setLink] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const make = async () => { setBusy(true); setErr(null); try { setLink(await pairLink()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
+  return (
+    <div className="mt-6 space-y-2 border-t border-line pt-4" data-testid="pair-device">
+      <h3 className="text-xs font-medium uppercase tracking-wider text-mute">{x.pairTitle}</h3>
+      <p className="text-xs text-mute">{x.pairHint}</p>
+      <SmallButton onClick={() => void make()} disabled={busy}>{busy ? x.pairMaking : x.pairBtn}</SmallButton>
+      {link && <div className="space-y-1.5">
+        <p className="text-xs font-medium text-mute">{x.pairLink}</p>
+        <div className="flex min-w-0 items-start gap-2">
+          <code dir="ltr" data-testid="pair-link" className="min-w-0 flex-1 break-all rounded-lg border border-line bg-raise px-3 py-2 font-mono text-xs">{link}</code>
+          <CopyButton text={link} label={x.copyLink} />
+        </div>
+        <p className="text-xs text-warn">{x.pairNote}</p>
+      </div>}
+      <ErrorBox message={err} />
+    </div>
   );
 }
 
@@ -80,6 +104,7 @@ function BindingsCard() {
 export default function Settings() {
   const { status, s, refresh, errorStatus } = useApp();
   const [key, setKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
   const [base, setBase] = useState("");
   useEffect(() => setBase(apiBase()), []);
@@ -124,11 +149,23 @@ export default function Settings() {
           <div className="flex items-center gap-3"><Button variant="ghost" onClick={() => { setApiBase(base); window.location.reload(); }}>{x.saveAddress}</Button><span className="text-xs text-mute">{x.reloads}</span></div>
         </div>
         <div className="mt-6 space-y-2 border-t border-line pt-4">
-          <Field label={x.key} hint={x.keyHint}>
-            <Input type="password" autoComplete="off" dir="ltr" value={key} onChange={e => { setKey(e.target.value); setKeyMsg(null); }} />
-          </Field>
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Field label={x.key}>
+                <Input type={showKey ? "text" : "password"} autoComplete="off" spellCheck={false} dir="ltr" value={key} onChange={e => { setKey(e.target.value); setKeyMsg(null); }} className="font-mono" />
+              </Field>
+            </div>
+            <SmallButton onClick={() => setShowKey(v => !v)} aria-pressed={showKey} aria-label={showKey ? x.hideKeyAria : x.showKeyAria}>{showKey ? x.hideKey : x.showKey}</SmallButton>
+          </div>
+          <p className="text-[11px] text-mute/80">{x.keyHint}</p>
           <div className="flex items-center gap-3"><Button variant="ghost" onClick={() => void saveKey()}>{x.saveKey}</Button>{keyMsg && <span className="text-sm text-accent">{keyMsg}</span>}</div>
           {errorStatus === 401 && <p className="text-xs text-warn">{x.keyRejected}</p>}
+          {errorStatus === 429 && <p className="text-xs text-warn">{x.keyLocked}</p>}
+        </div>
+        <PairDevice />
+        <div className="mt-6 space-y-2 border-t border-line pt-4" data-testid="forget-backend">
+          <ConfirmButton label={x.forget} confirmLabel={x.forgetYes} onConfirm={() => { forgetBackend(); window.location.reload(); }} />
+          <p className="text-xs text-mute">{x.forgetHint}</p>
         </div>
         {metrics && metrics.jobs > 0 && (
           <div className="mt-6 border-t border-line pt-4" data-testid="metrics">

@@ -38,7 +38,7 @@ def read_wav(content):
 def voices(client, ref_clip):
     names = ["multi-a", "multi-b", "multi-c"]
     for n in names:
-        r = client.post("/api/voices", data={"name": n, "language": "Urdu", "ref_text": "میرا نام علی ہے۔"}, files={"file": ("ref.wav", WAV, "audio/wav")})
+        r = client.post("/api/voices", data={"name": n, "language": "Urdu", "ref_text": "میرا نام علی ہے۔", "consent": "true"}, files={"file": ("ref.wav", WAV, "audio/wav")})
         assert events(client, r)[-1]["type"] == "done"
     return names
 
@@ -227,24 +227,44 @@ def test_escalate_and_split_retry_switches(client, voices, engine, fake_model, m
 
 
 # ═════════ hosted studio ↔ local backend ═════════
-def test_hosted_origin_allowed_without_key_and_others_refused(engine, monkeypatch):
+KEY = "pairing-key-for-tests-0123456789"
+K = {"X-API-Key": KEY}
+
+
+def _keyed(monkeypatch, **env):
     from voice_cloner import api
     for k in ("VOICE_CLONER_API_KEY", "VOICE_CLONER_CORS", "VOICE_CLONER_UI"): monkeypatch.delenv(k, raising=False)
-    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
-    ok = c.post("/api/train/stop", headers={"Origin": HOSTED})
+    monkeypatch.setenv("VOICE_CLONER_API_KEY", KEY)
+    for k, v in env.items(): monkeypatch.setenv(k, v)
+    return TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
+
+
+def test_hosted_origin_needs_the_key_and_keyless_mode_refuses_it(engine, monkeypatch):
+    from voice_cloner import api
+    c = _keyed(monkeypatch)
+    ok = c.post("/api/train/stop", headers={"Origin": HOSTED, **K})
     assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == HOSTED
-    bad = c.post("/api/train/stop", headers={"Origin": "https://evil.example"})
-    assert bad.status_code == 403 and "access-control-allow-origin" not in bad.headers
+    no_key = c.post("/api/train/stop", headers={"Origin": HOSTED})
+    assert no_key.status_code == 401 and no_key.headers["access-control-allow-origin"] == HOSTED     # readable error in the studio
+    bad = c.options("/api/train/stop", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
+    assert "access-control-allow-origin" not in bad.headers
+    # key-less (--no-key / test stub): the hosted studio is refused even though it is in the default list
+    monkeypatch.delenv("VOICE_CLONER_API_KEY")
+    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
+    r = c.post("/api/train/stop", headers={"Origin": HOSTED})
+    assert r.status_code == 403 and "access-control-allow-origin" not in r.headers and "without a key" in r.json()["detail"]
+    assert c.get("/api/status", headers={"Origin": HOSTED}).status_code == 403                 # GET too, not only writes
     assert c.post("/api/train/stop", headers={"Origin": "https://voice-cloner-ten.vercel.app.evil.example"}).status_code == 403
     assert c.post("/api/train/stop", headers={"Origin": "http://localhost:3000"}).status_code == 200
-    assert c.get("/api/status", headers={"Host": "evil.example", "Origin": HOSTED}).status_code == 403   # Host check still applies
+    assert c.post("/api/train/stop", headers={"Origin": "http://127.0.0.1:3000"}).status_code == 200
+    assert c.post("/api/train/stop").status_code == 200                                        # no Origin: scripts, curl, MCP
+    assert c.get("/api/status", headers={"Host": "evil.example"}).status_code == 403          # Host check still applies
 
 
 def test_private_network_preflight_header(engine, monkeypatch):
     from voice_cloner import api
-    for k in ("VOICE_CLONER_API_KEY", "VOICE_CLONER_CORS", "VOICE_CLONER_UI"): monkeypatch.delenv(k, raising=False)
-    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
-    pre = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-session",
+    c = _keyed(monkeypatch)
+    pre = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-session,x-api-key",
            "Access-Control-Request-Private-Network": "true"}
     ok = c.options("/api/generate", headers={"Origin": HOSTED, **pre})
     assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == HOSTED
@@ -253,19 +273,19 @@ def test_private_network_preflight_header(engine, monkeypatch):
     assert "access-control-allow-private-network" not in bad.headers and "access-control-allow-origin" not in bad.headers
     plain = c.options("/api/generate", headers={"Origin": HOSTED, "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-private-network" not in plain.headers           # only when the browser asks
+    monkeypatch.delenv("VOICE_CLONER_API_KEY")                                    # key-less: no PNA grant for the hosted studio
+    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
+    assert "access-control-allow-private-network" not in c.options("/api/generate", headers={"Origin": HOSTED, **pre}).headers
 
 
 def test_hosted_origin_is_overridable(engine, monkeypatch):
-    from voice_cloner import api
-    monkeypatch.delenv("VOICE_CLONER_API_KEY", raising=False); monkeypatch.delenv("VOICE_CLONER_CORS", raising=False)
-    monkeypatch.setenv("VOICE_CLONER_UI", "https://my-studio.vercel.app/some/page")
-    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
-    assert c.post("/api/train/stop", headers={"Origin": "https://my-studio.vercel.app"}).status_code == 200
-    assert c.post("/api/train/stop", headers={"Origin": HOSTED}).status_code == 403
-    monkeypatch.delenv("VOICE_CLONER_UI"); monkeypatch.setenv("VOICE_CLONER_CORS", "http://localhost:3000")   # explicit list replaces the defaults
-    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
-    assert c.post("/api/train/stop", headers={"Origin": HOSTED}).status_code == 403
-    assert c.post("/api/train/stop", headers={"Origin": "http://localhost:3000"}).status_code == 200
+    c = _keyed(monkeypatch, VOICE_CLONER_UI="https://my-studio.vercel.app/some/page")
+    r = c.post("/api/train/stop", headers={"Origin": "https://my-studio.vercel.app", **K})
+    assert r.headers.get("access-control-allow-origin") == "https://my-studio.vercel.app"
+    assert "access-control-allow-origin" not in c.post("/api/train/stop", headers={"Origin": HOSTED, **K}).headers
+    c = _keyed(monkeypatch, VOICE_CLONER_CORS="http://localhost:3000")             # explicit list replaces the defaults
+    assert "access-control-allow-origin" not in c.post("/api/train/stop", headers={"Origin": HOSTED, **K}).headers
+    assert c.post("/api/train/stop", headers={"Origin": "http://localhost:3000", **K}).headers["access-control-allow-origin"] == "http://localhost:3000"
 
 
 # ═════════ QA follow-ups ═════════
@@ -329,13 +349,10 @@ def test_cancel_during_fallback_stage(client, voices, engine, monkeypatch):
 
 
 def test_bad_hosted_ui_env_is_ignored_with_a_warning(engine, monkeypatch, capsys):
-    from voice_cloner import api
-    monkeypatch.delenv("VOICE_CLONER_API_KEY", raising=False); monkeypatch.delenv("VOICE_CLONER_CORS", raising=False)
-    monkeypatch.setenv("VOICE_CLONER_UI", "foo")
-    c = TestClient(api.create_app(), base_url="http://127.0.0.1:8000")
+    c = _keyed(monkeypatch, VOICE_CLONER_UI="foo")
     assert "VOICE_CLONER_UI='foo'" in capsys.readouterr().out
-    assert c.post("/api/train/stop", headers={"Origin": HOSTED}).status_code == 200            # falls back to the default hosted studio
-    assert c.post("/api/train/stop", headers={"Origin": "http://foo"}).status_code == 403
+    assert c.post("/api/train/stop", headers={"Origin": HOSTED, **K}).headers["access-control-allow-origin"] == HOSTED   # default kept
+    assert "access-control-allow-origin" not in c.post("/api/train/stop", headers={"Origin": "http://foo", **K}).headers
 
 
 @pytest.mark.parametrize("adv", [{"takes": "3"}, {"takes": 2.0}, {"steps": "16"}, {"escalate": "yes"}, {"escalate": 1}, {"split_retry": "true"}])

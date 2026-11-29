@@ -1,8 +1,11 @@
 """MCP server for Voice Cloner: lets Claude, Codex, Cursor, Gemini CLI, ChatGPT, local LLMs... clone voices and speak.
 
     python -m voice_cloner mcp                                    # stdio (Claude Desktop / Code, Codex, Cursor, ...)
-    python -m voice_cloner mcp --transport http --port 8765       # streamable HTTP on 127.0.0.1
-    VOICE_CLONER_MCP_TOKEN=... python -m voice_cloner mcp --transport http --host 0.0.0.0   # token REQUIRED off-loopback
+    python -m voice_cloner mcp --transport http --port 8765       # streamable HTTP on 127.0.0.1 (needs the pairing key)
+    VOICE_CLONER_MCP_TOKEN=... python -m voice_cloner mcp --transport http --host 0.0.0.0   # explicit token REQUIRED off-loopback
+
+Over HTTP every request needs ``Authorization: Bearer <token>`` (or ``X-API-Key: <token>``). The token is
+VOICE_CLONER_MCP_TOKEN if set, else the API's pairing key (VOICE_CLONER_API_KEY or <home>/.api_key, created if missing).
 
 A thin client of the running REST API (python -m voice_cloner api): it shares the single GPU queue and the user's
 voices and never loads a model itself, so it starts fast and needs no GPU. Never imports torch or the engine.
@@ -142,7 +145,7 @@ def is_loopback(host):
 
 
 class BearerAuth:
-    """ASGI middleware: every HTTP request needs `Authorization: Bearer <token>`."""
+    """ASGI middleware: every HTTP request needs `Authorization: Bearer <token>` (or `X-API-Key: <token>`)."""
     def __init__(self, app, token): self.app, self.token = app, token.encode()
 
     async def __call__(self, scope, receive, send):
@@ -150,6 +153,7 @@ class BearerAuth:
             given = b""
             for k, v in scope.get("headers", []):
                 if k == b"authorization" and v[:7].lower() == b"bearer ": given = v[7:].strip(); break
+                if k == b"x-api-key": given = v.strip(); break
             if not hmac.compare_digest(given, self.token):
                 body = json.dumps({"error": "unauthorized", "detail": "Send the header 'Authorization: Bearer <VOICE_CLONER_MCP_TOKEN>'"}).encode()
                 await send({"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"application/json"),
@@ -177,17 +181,30 @@ def build_http_app(server, host="127.0.0.1", token=None, allowed_hosts=()):
     return BearerAuth(app, token) if token else app
 
 
-def serve(transport="stdio", host="127.0.0.1", port=8765, api=None, token=None, allowed_hosts=()):
+def http_token(host, token=None, home=None):
+    """The secret the HTTP transport requires: an explicit token, else (on loopback only) the API pairing key."""
+    token = token or os.environ.get("VOICE_CLONER_MCP_TOKEN") or None
+    check_http_config(host, token)
+    if token: return token
+    from .launch import load_or_create_key
+    key = os.environ.get("VOICE_CLONER_API_KEY", "").strip()
+    if not key:
+        key, path, created = load_or_create_key(home)
+        log.info("HTTP transport: clients must send the pairing key from %s%s (header 'Authorization: Bearer <key>' or 'X-API-Key')",
+                 path, " (just created)" if created else "")
+    return key
+
+
+def serve(transport="stdio", host="127.0.0.1", port=8765, api=None, token=None, allowed_hosts=(), home=None):
     logging.basicConfig(stream=sys.stderr, level=os.environ.get("VOICE_CLONER_MCP_LOG", "INFO").upper(), format="%(levelname)s %(name)s: %(message)s", force=True)
-    client = toolspec.ApiClient(base_url=api)
+    from .launch import read_key
+    client = toolspec.ApiClient(base_url=api, api_key=os.environ.get("VOICE_CLONER_API_KEY", "").strip() or read_key(home))
     server = build_server(client)
     log.info("Voice Cloner MCP %s → API %s (transport=%s)", __version__, client.base_url, transport)
     if transport == "stdio":
         server.run("stdio"); return
-    token = token or os.environ.get("VOICE_CLONER_MCP_TOKEN") or None
-    check_http_config(host, token)
-    if not token: log.warning("HTTP transport on loopback without a token: any local process can use these tools. Set VOICE_CLONER_MCP_TOKEN to require one.")
+    token = http_token(host, token, home)
     import uvicorn
     app = build_http_app(server, host, token, allowed_hosts)
-    log.info("Listening on http://%s:%s/mcp%s", host, port, " (bearer token required)" if token else "")
+    log.info("Listening on http://%s:%s/mcp (token required)", host, port)
     uvicorn.run(app, host=host, port=port, log_level="warning")

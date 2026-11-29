@@ -45,7 +45,20 @@ Everything you create is saved to `MyDrive/VoiceCloner/` (voices, adapters, data
 
 ## 💻 Run on your own computer
 
-Needs an NVIDIA GPU (about 8 GB VRAM or more recommended), Python 3.10+ and `ffmpeg` on your PATH (every export format except WAV uses it).
+Needs an NVIDIA GPU (about 8 GB VRAM or more recommended; the CPU works but is very slow), Python 3.10–3.12 and `ffmpeg` on your PATH (every export format except WAV uses it).
+
+**Easiest: one-click launcher** — connects your PC to the studio at https://voice-cloner-ten.vercel.app.
+
+```bash
+git clone https://github.com/qasimrazamalik-coder/voice-cloner
+cd voice-cloner
+./start-mac-linux.sh          # macOS / Linux
+start-windows.bat             # Windows (or double-click it)
+```
+
+The launcher checks Python, creates a private `.venv`, installs the requirements the first time (again only when they change), warns if no NVIDIA GPU is found, then starts the backend on `127.0.0.1:8000` and opens the studio already connected to it. It needs no administrator rights. The window shows a **connect link** with a one-time pairing code (it works once, for 10 minutes) and your private pairing key for manual entry: keep the key to yourself (see [SECURITY.md](SECURITY.md)). Next time, run the launcher again; the same key is reused (`./start-mac-linux.sh --new-key` makes a new one).
+
+**By hand / the Gradio app:**
 
 ```bash
 git clone https://github.com/qasimrazamalik-coder/voice-cloner
@@ -74,7 +87,7 @@ Same engine, a faster and cleaner interface (Studio, Voices, Live, Train, Histor
 
 ```bash
 pip install -r requirements.txt -r requirements-api.txt
-python -m voice_cloner api            # API on http://127.0.0.1:8000  (docs at /docs)
+python -m voice_cloner api            # API on http://127.0.0.1:8000; prints a one-time connect link and your pairing key
 
 cd web && cp .env.example .env.local && npm install
 npm run dev                           # studio on http://localhost:3000
@@ -82,11 +95,11 @@ npm run dev                           # studio on http://localhost:3000
 
 The voice, language, **speech model**, adapter and **auto-fix/fallback** choice live in one bar shared by every page and are remembered in the browser. Renders, live streaming and training run as jobs on a single GPU worker and report progress over Server-Sent Events. Streamed audio plays as it arrives.
 
-The API has **no login** and is meant for one person on `127.0.0.1`. Without a key, browsers may only call it from `localhost:3000` and the hosted studio at `https://voice-cloner-ten.vercel.app` (so the public studio can use a backend on your own PC; Chrome's local-network permission preflight is answered for those origins). `VOICE_CLONER_UI=https://your-studio.vercel.app` swaps the hosted address; `VOICE_CLONER_CORS="https://a,https://b"` replaces the whole list. Do not expose it to the internet without your own authentication in front.
+The API is protected by a **pairing key**: created once in `~/VoiceCloner/.api_key`, reused, and printed when the API starts together with a one-click connect link that carries only a single-use pairing code (`--open` opens it, `--new-key` rotates the key). Browsers may call it from `localhost:3000` and the hosted studio at `https://voice-cloner-ten.vercel.app`, and every request must carry the key; audio and downloads use short-lived signed links, never the key. `VOICE_CLONER_UI=https://your-studio.vercel.app` swaps the hosted address; `VOICE_CLONER_CORS="https://a,https://b"` replaces the whole list. `--no-key` runs without a key for local development only (this computer and `localhost:3000`; the hosted studio is refused). Creating a voice requires confirming you own it or have permission, and every file it writes is tagged as AI-generated. Details: [SECURITY.md](SECURITY.md).
 
 **Multi-voice.** `POST /api/multi` renders one text in 2–8 voices side by side (`mode: "simultaneous"`, optional `mix: true` for one track with every voice at once) or a dialogue where each line has its own voice (`mode: "consecutive"`, `lines: [{voice, text}]`, `gap` seconds between lines; WAV/MP3, an SRT with `[Voice]` cues, a transcript and one clip per line). **Advanced controls**: `/api/generate`, `/api/batch` and `/api/multi` take an optional `advanced: {takes, steps, escalate, split_retry}`; `GET /api/status` describes each one (range, preset defaults, help). Field-by-field details are in `docs/CONTRACT.md`.
 
-**Shared or remote use.** Set `VOICE_CLONER_API_KEY` before starting the API and enter the same key in *Settings*; also available: `VOICE_CLONER_MAX_UPLOAD_MB` (default 300) and `VOICE_CLONER_RATE` (write requests per minute per client, default 120). Each browser keeps its own render session. This is a light guard for a trusted network, not a full login system.
+**Shared or remote use.** `VOICE_CLONER_API_KEY` sets your own key instead of the saved one; also available: `VOICE_CLONER_MAX_UPLOAD_MB` (default 300), `VOICE_CLONER_RATE` (write requests per minute per client, default 120), `VOICE_CLONER_MAX_JOBS_PER_CLIENT` (default 3) and `VOICE_CLONER_BLOCKED_PHRASES`. Ten wrong keys in five minutes lock that address out for five minutes. Each browser keeps its own render session. Anyone with the key has full access, so share it only with people you trust.
 
 **Measure before you tune.** `python -m voice_cloner eval --voice NAME --label baseline` renders a fixed sentence set and records voice match, word error and time; run it again after changing the model, adapter or reference and `python -m voice_cloner eval --compare RUN_A RUN_B` shows which is better. The judges are Whisper and WavLM; if they can't load, the scores are empty and it says so. The Studio's *Compare* page does the same for one text you type.
 
@@ -101,7 +114,7 @@ pip install -r requirements-api.txt        # plus cloudflared on your PATH
 python -m voice_cloner up --ui https://your-studio.vercel.app
 ```
 
-It starts the API, opens a Cloudflare quick tunnel, creates an API key and prints a link like `https://your-studio.vercel.app/#api=…&key=…`. Open it once: the studio saves the address and key in that browser and removes them from the address bar. You can also enter them by hand in **Settings → Backend address / API key**. In Colab, run the last cell of the notebook instead. Keep the window open; the tunnel address changes each run, and anyone with the key can use your GPU.
+It starts the API, opens a Cloudflare quick tunnel, uses your pairing key (`--new-key` for a fresh one) and prints a link like `https://your-studio.vercel.app/#api=…&pair=…`. Open it once (the code works once, for 10 minutes): the studio exchanges the code for the key, saves the address and key in that browser and removes them from the address bar. You can also enter them by hand in **Settings → Backend address / API key**. In Colab, run the last cell of the notebook instead. Keep the window open; the tunnel address changes each run, and anyone with the key can use your GPU.
 
 ## 🎤 Getting the best clone
 
@@ -132,11 +145,13 @@ voice_cloner/
   engine.py     models, text normalisation, audio, judging, streaming, training (no UI)
   app.py        Gradio interface — build_app() / launch()
   api.py        FastAPI backend (jobs + SSE) used by the Next.js studio
-  __main__.py   command line: app | api | say | selftest
+  __main__.py   command line: app | api | up | say | selftest | mcp
+  disclosure.py AI-generated tags for WAV/MP3 files;  guardrails.py  consent + blocked phrases
 web/            Next.js (App Router, TypeScript, Tailwind) studio
 notebooks/      Voice_Cloner_Colab.ipynb
 tests/          CPU test suite (heavy ML libraries are stubbed)
 examples/       sample Urdu + English reel scripts
+start-windows.bat, start-mac-linux.sh   one-click launchers (venv, install, start the API, open the studio)
 ```
 
 ## 🧪 Tests

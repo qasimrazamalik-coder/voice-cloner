@@ -32,7 +32,7 @@ function Banner({ st, err, onReindex, busy }: { st: AssistantStatus | null; err:
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-mute">
         <span>{x.counts(st.docs, st.chunks, st.embeddings)}</span>
         <button type="button" onClick={onReindex} disabled={busy} className="min-h-11 underline hover:text-text disabled:opacity-50 sm:min-h-8">{busy ? x.reindexing : x.reindex}</button>
-        <a href={DOCS_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-accent underline sm:min-h-8">{x.readDocs}</a>
+        <a href={DOCS_URL} target="_blank" rel="noreferrer noopener" className="inline-flex min-h-11 items-center text-accent underline sm:min-h-8">{x.readDocs}</a>
       </div>
     </div>
   );

@@ -1,12 +1,13 @@
 "use client";
 import Link from "next/link";
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { asset, MULTI_LIMITS, MultiLimits, MultiLine, MultiSeqResult, MultiSimResult, send } from "@/lib/api";
+import { MULTI_LIMITS, MultiLimits, MultiLine, MultiSeqResult, MultiSimResult, send } from "@/lib/api";
 import { advancedBody, renderBody, useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import { parseScript, ParseFail, ParseResult } from "@/lib/script";
 import { Dict, show, useT } from "@/lib/i18n";
 import AdvancedPanel from "@/components/AdvancedPanel";
+import { AiNotice, AssetAudio, AssetLink } from "@/components/Asset";
 import { Check, Notice, SmallButton, btn, tall } from "@/components/controls";
 import { Button, Card, ErrorBox, Field, Progress, Select, Slider, Toggle, cx } from "@/components/ui";
 
@@ -33,8 +34,9 @@ function Downloads({ files, zip }: { files: Record<string, string | undefined>; 
   const { t } = useT();
   return (
     <div className="flex flex-wrap gap-2">
-      {Object.entries(files).filter((e): e is [string, string] => !!e[1]).map(([k, u]) => <a key={k} href={asset(u)} download className={btn("ghost")}>{k.toUpperCase()}</a>)}
-      <a href={asset(zip)} download className={btn("accent")}>{t.multi.zip}</a>
+      {Object.entries(files).filter((e): e is [string, string] => !!e[1]).map(([k, u]) => <AssetLink key={k} path={u} download className={btn("ghost")}>{k.toUpperCase()}</AssetLink>)}
+      <AssetLink path={zip} download className={btn("accent")}>{t.multi.zip}</AssetLink>
+      <AiNotice className="basis-full" />
     </div>
   );
 }
@@ -117,10 +119,10 @@ function Simultaneous({ voices, urdu, lim }: { voices: string[]; urdu: boolean; 
           {r.mix && (
             <div className="mb-5 rounded-lg border border-accent/40 bg-accent-dim/20 p-3" data-testid="mix">
               <p className="text-sm font-medium">{x.together}</p>
-              <audio controls className="mt-2 w-full" src={asset(r.mix.wav)} aria-label={x.together} />
+              <AssetAudio controls className="mt-2 w-full" path={r.mix.wav} aria-label={x.together} />
               <div className="mt-2 flex flex-wrap gap-2">
-                <a href={asset(r.mix.wav)} download className={btn("ghost")}>WAV</a>
-                {r.mix.mp3 && <a href={asset(r.mix.mp3)} download className={btn("ghost")}>MP3</a>}
+                <AssetLink path={r.mix.wav} download className={btn("ghost")}>WAV</AssetLink>
+                {r.mix.mp3 && <AssetLink path={r.mix.mp3} download className={btn("ghost")}>MP3</AssetLink>}
               </div>
             </div>
           )}
@@ -131,16 +133,16 @@ function Simultaneous({ voices, urdu, lim }: { voices: string[]; urdu: boolean; 
                   <p className="truncate text-sm font-medium" dir="auto">{tk.voice}</p>
                   {tk.duration != null && <span dir="ltr" className="shrink-0 text-xs text-mute">{tk.duration.toFixed(1)} s</span>}
                 </div>
-                <audio controls className="mt-2 w-full" src={asset(tk.files.wav)} aria-label={x.audio(tk.voice)} />
+                <AssetAudio controls className="mt-2 w-full" path={tk.files.wav} aria-label={x.audio(tk.voice)} />
                 <div className="mt-1"><Scores sim={tk.sim} err={tk.err} badge={tk.badge} /></div>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <a href={asset(tk.files.wav)} download className={btn("ghost")} aria-label={x.dl(tk.voice, "WAV")}>WAV</a>
-                  {tk.files.mp3 && <a href={asset(tk.files.mp3)} download className={btn("ghost")} aria-label={x.dl(tk.voice, "MP3")}>MP3</a>}
+                  <AssetLink path={tk.files.wav} download className={btn("ghost")} aria-label={x.dl(tk.voice, "WAV")}>WAV</AssetLink>
+                  {tk.files.mp3 && <AssetLink path={tk.files.mp3} download className={btn("ghost")} aria-label={x.dl(tk.voice, "MP3")}>MP3</AssetLink>}
                 </div>
               </li>
             ))}
           </ul>
-          <div className="mt-5"><a href={asset(r.zip)} download className={btn("accent")}>{x.zip}</a></div>
+          <div className="mt-5"><AssetLink path={r.zip} download className={btn("accent")}>{x.zip}</AssetLink><AiNotice className="mt-2" /></div>
         </Card>
       )}
     </div>
@@ -271,7 +273,7 @@ function Consecutive({ voices, urdu, lim }: { voices: string[]; urdu: boolean; l
 
       {r && (
         <Card title={x.dialogue} hint={x.dialogueHint}>
-          <audio controls className="w-full" src={asset(r.files.wav)} aria-label={x.whole} />
+          <AssetAudio controls className="w-full" path={r.files.wav} aria-label={x.whole} />
           <div className="mt-3"><Downloads files={r.files} zip={r.zip} /></div>
           <ul className="mt-5 divide-y divide-line rounded-lg border border-line">
             {r.lines.map(l => (
@@ -285,7 +287,7 @@ function Consecutive({ voices, urdu, lim }: { voices: string[]; urdu: boolean; l
               </li>
             ))}
           </ul>
-          {playing && <audio key={playing.index} controls autoPlay className="mt-3 w-full" src={asset(playing.file)} aria-label={x.lineAudio(playing.index)} />}
+          {playing && <AssetAudio key={playing.index} controls autoPlay className="mt-3 w-full" path={playing.file} aria-label={x.lineAudio(playing.index)} />}
         </Card>
       )}
     </div>

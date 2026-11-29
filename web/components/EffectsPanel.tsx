@@ -1,7 +1,8 @@
 "use client";
+import { AssetAudio } from "./Asset";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { asset, ChainStep, EffectsApplyResult, exportPath, send } from "@/lib/api";
+import { ChainStep, EffectsApplyResult, exportPath, send } from "@/lib/api";
 import { useExportMeta } from "@/lib/useExportMeta";
 import { useT } from "@/lib/i18n";
 import { ConfirmButton, SmallButton, btn, tall } from "./controls";
@@ -39,7 +40,7 @@ export default function EffectsPanel({ stamp, onApplied }: { stamp: string; onAp
   // Live preview: a short pause after the last change, then the preview URL is rebuilt. The audio element reloads and plays from the start.
   useEffect(() => {
     if (!previewOn || !chain.length) { setPreviewSrc(""); return; }
-    const t = setTimeout(() => setPreviewSrc(asset(exportPath(stamp, { format: "wav", sampleRate: "", normalize: false, preset: "", chain, preview: true }))), 450);
+    const t = setTimeout(() => setPreviewSrc((exportPath(stamp, { format: "wav", sampleRate: "", normalize: false, preset: "", chain, preview: true }))), 450);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewOn, cur, stamp]);
@@ -131,7 +132,7 @@ export default function EffectsPanel({ stamp, onApplied }: { stamp: string; onAp
           <SmallButton onClick={() => setPreviewOn(p => !p)} disabled={!chain.length} aria-pressed={previewOn}>{previewOn ? x.stopPreview : x.preview}</SmallButton>
           <button type="button" onClick={() => void apply()} disabled={!chain.length || busy !== null} className={btn("accent")}>{busy === "apply" ? x.applying : x.apply}</button>
         </div>
-        {previewOn && previewSrc && <audio key={previewSrc} controls autoPlay className="w-full" src={previewSrc} aria-label={x.previewAria} />}
+        {previewOn && previewSrc && <AssetAudio key={previewSrc} controls autoPlay className="w-full" path={previewSrc} aria-label={x.previewAria} />}
         {previewOn && !previewSrc && chain.length > 0 && <p className="text-xs text-mute">{x.updating}</p>}
         <div className="flex flex-wrap items-center gap-2 pt-2">
           <Input aria-label={x.presetName} value={name} onChange={e => setName(e.target.value)} placeholder={x.namePlaceholder} maxLength={40} className={cx(tall, "!w-auto min-w-44 flex-1 sm:max-w-64")} />
@@ -144,7 +145,7 @@ export default function EffectsPanel({ stamp, onApplied }: { stamp: string; onAp
       {applied && (
         <div className="space-y-3 rounded-lg border border-accent/40 bg-accent-dim/20 p-3" data-testid="effects-result">
           <p role="status" className="text-sm">{x.created}<bdi className="font-medium">{applied.stamp}</bdi>{x.createdTail}</p>
-          <audio controls preload="none" className="w-full" src={asset(applied.files.wav ?? `/api/history/${applied.stamp}/wav`)} aria-label={x.newVersion} />
+          <AssetAudio controls preload="none" className="w-full" path={applied.files.wav ?? `/api/history/${applied.stamp}/wav`} aria-label={x.newVersion} />
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <ExportMenu stamp={applied.stamp} hasSrt={!!applied.files.srt} />
             <Link href="/history" className="text-accent underline">{x.openHistory}</Link>

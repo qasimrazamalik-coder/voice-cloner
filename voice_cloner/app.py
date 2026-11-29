@@ -1,8 +1,14 @@
 """Voice Cloner web app (Gradio). ``build_app()`` returns the Blocks; ``launch()`` serves it."""
+import os
+
 import gradio as gr
 
 from .engine import *  # noqa: F401,F403  (engine functions read their storage paths at call time)
 from . import __version__
+from . import engine as _E
+from .guardrails import ensure_allowed, ensure_consent
+
+CONSENT_LABEL = "I own this voice or have the speaker's permission to clone it"
 
 # ---------- safety wrappers: every error becomes a friendly toast, never a crash ----------
 def _keep(n): return tuple(gr.update() for _ in range(n)) if n > 1 else gr.update()
@@ -29,24 +35,53 @@ def safe_gen(fn, n_out):
 def voices_update(): return gr.update(choices=[UPLOAD] + list_voices())
 def adapters_update(): return gr.update(choices=list_adapters())
 
+def _lang(language): return LANG.get(language)
+
 def studio_run(*a, progress=None):
+    # a = voice_choice, ref, ref_text, text, language, ...
+    ensure_allowed(a[3], lang=_lang(a[4]))
     wav, files, rep, ids = studio_generate(*a, progress=progress)
     return wav, files, rep, gr.update(choices=ids, value=ids[0] if ids else None), gr.update(choices=list_history())
 
 def batch_run(*a, progress=None):
+    # a = scripts, script_file, voice_choice, ref, ref_text, language, ...
+    file_text = ""
+    if a[1]:
+        try: file_text = open(a[1] if isinstance(a[1], str) else a[1].name, encoding="utf-8", errors="replace").read()
+        except (OSError, AttributeError): pass
+    ensure_allowed(a[0], file_text, lang=_lang(a[5]))
     zpath, summary = batch_render(*a, progress=progress)
     return zpath, summary, gr.update(choices=list_history())
 
-def prep_run(*a):
-    for log, summary, rows in prepare_dataset(*a):
+def prep_run(name, language, files, denoise, min_len, max_len, consent=False):
+    ensure_consent(consent)                        # preparing a dataset also saves a voice reference
+    for log, summary, rows in prepare_dataset(name, language, files, denoise, min_len, max_len):
         yield log, summary, (rows if rows else gr.update())
+    record_consent(name)
+
+def live_run(voice_choice, ref, ref_text, text, language, *rest):
+    ensure_allowed(text, lang=_lang(language))
+    yield from live_tts(voice_choice, ref, ref_text, text, language, *rest)
 
 def speak_run(*a):
+    checked = False
     for md, chunk in speak_to_clone(*a):
+        if not checked:                            # the transcript comes first, before anything is synthesised
+            ensure_allowed(md.split("**Heard:**", 1)[-1]); checked = True
         yield md, (chunk if chunk is not None else gr.update())
 
-def save_voice_run(name, ref, ref_text, language, denoise):
-    return save_voice(name, ref, ref_text, language, denoise), voices_update(), voices_update()
+def retake_run(idx, text, progress=None):
+    if text: ensure_allowed(text, lang=S.get("lang"))
+    return studio_retake(idx, text, progress=progress)
+
+def compare_run(voice_choice, ref, ref_text, sentence, language, adapter, denoise, progress=None):
+    ensure_allowed(sentence, lang=_lang(language))
+    return compare(voice_choice, ref, ref_text, sentence, language, adapter, denoise, progress=progress)
+
+def save_voice_run(name, ref, ref_text, language, denoise, consent=False):
+    ensure_consent(consent)
+    msg = save_voice(name, ref, ref_text, language, denoise); record_consent(name)
+    return msg, voices_update(), voices_update()
 
 def preset_fill(p):
     v = TRAIN_PRESETS[p]
@@ -102,6 +137,7 @@ def build_app():
                     with gr.Row():
                         vname = gr.Textbox(label="Save as voice", placeholder="my_voice_urdu", scale=3)
                         save_btn = gr.Button("💾 Save", scale=1)
+                    consent = gr.Checkbox(False, label=CONSENT_LABEL)
                     save_msg = gr.Markdown()
 
         with gr.Tabs():
@@ -178,6 +214,7 @@ def build_app():
                         t_denoise = gr.Checkbox(True, label="Denoise recordings")
                         t_min = gr.Slider(2, 6, 3, step=0.5, label="Min clip (s)")
                         t_max = gr.Slider(8, 20, 15, step=1, label="Max clip (s)")
+                    t_consent = gr.Checkbox(False, label=CONSENT_LABEL)
                     prep_btn = gr.Button("✂️ Prepare dataset", variant="primary")
                     prep_log = gr.Textbox(label="Log", lines=6, max_lines=12, autoscroll=True)
                     prep_summary = gr.Markdown()
@@ -254,21 +291,21 @@ def build_app():
         render_settings = [language, adapter, quality, denoise, speed, pause_scale, model, fallback]
         refresh_btn.click(refresh_all, None, [voice_choice, adapter, voices_list, cmp_adapter, hist, t_existing, status])
         ref.change(safe(analyze_reference, 1), ref, ref_quality)
-        save_btn.click(safe(save_voice_run, 3), [vname, ref, ref_text, language, denoise], [save_msg, voice_choice, voices_list])
+        save_btn.click(safe(save_voice_run, 3), [vname, ref, ref_text, language, denoise, consent], [save_msg, voice_choice, voices_list])
 
         style.change(style_fill, style, [speed, pause_scale])
         go.click(safe(studio_run, 5), voice_inputs + [text] + render_settings,
                  [out, files, report, sent_idx, hist]).then(gpu_status, None, status)
         sent_idx.change(safe(sentence_preview, 2), sent_idx, [sent_audio, sent_text])
-        retake_btn.click(safe(studio_retake, 4), [sent_idx, sent_text], [out, files, report, sent_audio])
+        retake_btn.click(safe(retake_run, 4), [sent_idx, sent_text], [out, files, report, sent_audio])
 
         b_btn.click(safe(batch_run, 3), [b_text, b_file] + voice_inputs + render_settings, [b_zip, b_report, hist])
 
-        live_btn.click(safe_gen(live_tts, 1), voice_inputs + [live_text, language, adapter, denoise, live_fast, model], live_audio)
+        live_btn.click(safe_gen(live_run, 1), voice_inputs + [live_text, language, adapter, denoise, live_fast, model], live_audio)
         s2s_btn.click(safe_gen(speak_run, 2), [mic] + voice_inputs + [in_lang, out_mode, adapter, denoise, s2s_fast, model], [s2s_text, s2s_audio])
 
         t_existing.change(open_dataset, t_existing, [t_name, t_table, prep_summary])
-        prep_btn.click(safe_gen(prep_run, 3), [t_name, t_lang, t_files, t_denoise, t_min, t_max], [prep_log, prep_summary, t_table]) \
+        prep_btn.click(safe_gen(prep_run, 3), [t_name, t_lang, t_files, t_denoise, t_min, t_max, t_consent], [prep_log, prep_summary, t_table]) \
             .then(after_prep, None, [t_existing, voice_choice, status])
         fix_btn.click(safe(save_transcript_fixes, 1), [t_name, t_table], fix_msg)
         t_preset.change(preset_fill, t_preset, [t_steps, t_r, t_alpha, t_lr])
@@ -278,7 +315,7 @@ def build_app():
         stop_btn.click(stop_training, None, t_status, cancels=[train_evt])
         eval_btn.click(safe_gen(evaluate_checkpoints, 1), [t_name, t_nsent], eval_out).then(after_eval, None, [adapter, cmp_adapter, status])
 
-        cmp_btn.click(safe(compare, 4), voice_inputs + [cmp_text, language, cmp_adapter, denoise], [a_audio, a_score, b_audio, b_score])
+        cmp_btn.click(safe(compare_run, 4), voice_inputs + [cmp_text, language, cmp_adapter, denoise], [a_audio, a_score, b_audio, b_score])
         voices_list.change(safe(voice_details, 2), voices_list, [voice_preview, voice_info])
         pron_btn.click(save_pron, pron_box, pron_msg)
         pron_test.change(pron_preview, [pron_test, language], pron_out)
@@ -287,8 +324,22 @@ def build_app():
     return app
 
 
+def gradio_auth(share=False, server_name=None):
+    """Login for the Gradio app when it is reachable from other machines (--share or a non-loopback --host):
+    user "voice", password = the pairing key (VOICE_CLONER_API_KEY or <home>/.api_key, created like `api`). None on loopback."""
+    from . import launch as L
+    if not share and (not server_name or L.is_loopback(server_name)): return None
+    key = os.environ.get("VOICE_CLONER_API_KEY", "").strip() or L.load_or_create_key(_E.HOME)[0]
+    print("\n  This app is reachable from other devices, so it needs a login:")
+    print("    user     : voice")
+    print(f"    password : {key}   (your pairing key — keep it private; new one: python -m voice_cloner api --new-key)\n")
+    return ("voice", key)
+
+
 def launch(share=False, server_name=None, server_port=None, **kwargs):
     """Build and serve the app. One GPU job at a time keeps memory predictable."""
     app = build_app()
     app.queue(default_concurrency_limit=1)
+    auth = gradio_auth(share, server_name)
+    if auth: kwargs.setdefault("auth", auth)
     return app.launch(share=share, server_name=server_name, server_port=server_port, show_error=True, **kwargs)

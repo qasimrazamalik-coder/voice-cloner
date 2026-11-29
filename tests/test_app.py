@@ -1,5 +1,6 @@
 """The web app builds, and every button/dropdown is wired to a handler with the right number of inputs."""
 import inspect
+import os
 
 
 def test_app_builds_and_launches(built_app):
@@ -52,5 +53,11 @@ def test_cli_api_subcommand_wires_uvicorn(engine, monkeypatch):
     seen = {}
     fake = types.ModuleType("uvicorn"); fake.run = lambda app, **kw: seen.update(app=app, **kw)
     monkeypatch.setitem(sys.modules, "uvicorn", fake)
-    cli.main(["api", "--port", "8123"])
-    assert seen["port"] == 8123 and seen["host"] == "127.0.0.1" and seen["app"].title == "Voice Cloner API"
+    monkeypatch.setenv("VOICE_CLONER_API_KEY", "x" * 30); monkeypatch.delenv("VOICE_CLONER_API_KEY")   # restored (unset) afterwards
+    key_file = os.path.join(engine.HOME, ".api_key")
+    try:
+        cli.main(["api", "--port", "8123"])
+        assert seen["port"] == 8123 and seen["host"] == "127.0.0.1" and seen["app"].title == "Voice Cloner API"
+        assert os.environ["VOICE_CLONER_API_KEY"] == open(key_file).read().strip()      # the API runs with the saved pairing key
+    finally:
+        if os.path.exists(key_file): os.remove(key_file)

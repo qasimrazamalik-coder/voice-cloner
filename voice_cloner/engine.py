@@ -6,6 +6,7 @@ adapters, datasets and history are stored (defaults to ``~/VoiceCloner`` or ``$V
 """
 import re, gc, os, sys, json, time, glob, shutil, random, zipfile, subprocess, tempfile, unicodedata
 import numpy as np, torch, librosa, soundfile as sf
+from . import disclosure
 
 __all__ = []  # filled at the bottom: every public name
 
@@ -67,10 +68,17 @@ def free_models(keep_judges=False):
     gc.collect()
     if torch.cuda.is_available(): torch.cuda.empty_cache()
 
+def valid_adapter_name(name):
+    """A saved adapter's name: one folder name under ADAPTERS — no separators, no '.'/'..', no drive letters."""
+    return bool(name) and isinstance(name, str) and not any(c in name for c in "/\\:\0") and name not in (".", "..") \
+        and ".." not in name and len(name) <= 120
+
 def get_tts(adapter=BASE_ONLY, adapter_path=None, model=None):
     # adapter = name of a saved adapter, or adapter_path = any LoRA checkpoint directory;
     # model = registry label / Hugging Face id / local path (default: the base model)
     from omnivoice import OmniVoice
+    if adapter_path is None and adapter != BASE_ONLY and not valid_adapter_name(adapter):
+        raise ValueError("Invalid adapter name.")          # a saved adapter is a plain folder name, never a path
     mid = model_id(model)
     key = adapter_path or adapter
     if key != BASE_ONLY and mid != MODEL_ID:
@@ -377,14 +385,21 @@ def master(audio, sr, target_lufs=-14.0):
 def new_stamp():
     return time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
 
-def write_mp3(audio, sr, path):
-    """MP3 copy for phones / social uploads; returns None if this soundfile build lacks MP3 support."""
+def write_mp3(audio, sr, path, voice=None):
+    """MP3 copy for phones / social uploads (tagged as AI-generated); returns None if this soundfile build lacks MP3 support."""
     try:
         sf.write(path, audio, sr, format="MP3")
+        disclosure.tag_file(path, voice)
         return path
     except Exception as e:
         print("mp3 export skipped:", str(e)[:80])
         return None
+
+def write_generated(path, audio, sr=None, voice=None):
+    """24-bit WAV of generated speech, tagged as AI-generated (LIST/INFO ICMT + ISFT; the samples are untouched)."""
+    sf.write(path, audio, sr or SR, subtype="PCM_24")
+    disclosure.tag_file(path, voice)
+    return path
 
 def to_int16(w): return (np.clip(w, -1, 1) * 32767).astype(np.int16)
 
@@ -416,6 +431,24 @@ def history_sort_key(stamp):
     return stamp[len("multi-"):] if stamp.startswith("multi-") else stamp
 def list_history(): return sorted((f[:-5] for f in os.listdir(HISTORY) if f.endswith(".json")), key=history_sort_key, reverse=True)
 def safe_name(s): return re.sub(r"[^\w\-]+", "_", (s or "").strip()).strip("_")
+
+def voice_meta(name):
+    """The voice's meta.json (consent record) as a dict; {} for voices made before it existed."""
+    try:
+        d = json.load(open(f"{VOICES}/{safe_name(name)}/meta.json", encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError): return {}
+
+def record_consent(name):
+    """Store {"consent": true, "consent_at": ISO-8601 UTC} in the voice's meta.json (the creator confirmed they own the voice
+    or have the speaker's permission). Returns the meta, or None if the voice does not exist."""
+    name = safe_name(name); d = f"{VOICES}/{name}"
+    if not name or not os.path.isdir(d): return None
+    meta = {**voice_meta(name), "consent": True, "consent_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    tmp = f"{d}/.meta.json.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh: json.dump(meta, fh, ensure_ascii=False)
+    os.replace(tmp, f"{d}/meta.json")
+    return meta
 
 def _voice_prompt_cls():
     try:
@@ -638,10 +671,10 @@ def render():
     S["spans"] = spans                                   # (start, end) seconds of each part in the final audio, for the UI waveform
     stamp = S["stamp"]
     wav_path, srt_path = f"{HISTORY}/{stamp}.wav", f"{HISTORY}/{stamp}.srt"
-    sf.write(wav_path, audio, SR, subtype="PCM_24")
+    write_generated(wav_path, audio, voice=S["voice_name"])
     open(srt_path, "w", encoding="utf-8").write(make_srt([c["text"] for c in S["chunks"]], spans))
-    mp3_path = write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
-    json.dump({"title": S["title"], "language": S["lang"], "adapter": S["adapter"], "voice": S["voice_name"],
+    mp3_path = write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3", S["voice_name"])
+    json.dump({"title": S["title"], "language": S["lang"], "adapter": S["adapter"], "voice": S["voice_name"], "ai_generated": True,
                "duration": round(len(audio) / SR, 1), "sentences": [c["text"] for c in S["chunks"]],
                "spans": [[round(float(a), 3), round(float(b), 3)] for a, b in spans],   # lets the export bundle cut per-sentence stems later
                "models": sorted({c.get("model", MODEL_ID) for c in S["chunks"]})},
@@ -892,19 +925,19 @@ def _multi_summary(items):
     sim = round(float(min(sims)), 3) if sims else None; err = round(float(max(errs)), 3) if errs else None
     return sim, err, badge(sim, err)
 
-def _multi_write(audio, base, out):
+def _multi_write(audio, base, out, voice=None):
     """WAV (+ MP3 when this soundfile build supports it) in ``out`` → {"wav": file name, "mp3"?: file name}."""
-    sf.write(os.path.join(out, base + ".wav"), audio, SR, subtype="PCM_24")
+    write_generated(os.path.join(out, base + ".wav"), audio, voice=voice)
     files = {"wav": base + ".wav"}
-    if write_mp3(audio, SR, os.path.join(out, base + ".mp3")): files["mp3"] = base + ".mp3"
+    if write_mp3(audio, SR, os.path.join(out, base + ".mp3"), voice): files["mp3"] = base + ".mp3"
     return files
 
 def _multi_history(stamp, audio, meta, srt=None):
     """Add a multi render to the normal history (same files + json as render()), json written last."""
-    sf.write(f"{HISTORY}/{stamp}.wav", audio, SR, subtype="PCM_24")
-    write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
+    write_generated(f"{HISTORY}/{stamp}.wav", audio, voice=meta.get("voice"))
+    write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3", meta.get("voice"))
     if srt: open(f"{HISTORY}/{stamp}.srt", "w", encoding="utf-8").write(srt)
-    json.dump({**meta, "duration": round(len(audio) / SR, 1)}, open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({**meta, "ai_generated": True, "duration": round(len(audio) / SR, 1)}, open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
 
 def _multi_zip(out, stamp):
     name = f"{stamp}.zip"
@@ -945,11 +978,11 @@ def multi_simultaneous(voices, text, language, adapter, quality, denoise, speed,
             audio = master(assemble([c["wav"] for c in items], [c["pause"] for c in items], SR, pause_scale)[0], SR)
             audios.append(audio)
             sim, err, b = _multi_summary(items)
-            takes.append({"voice": n, "files": _multi_write(audio, f"{i:02d}_{safe_name(n) or 'voice'}", out), "sim": sim, "err": err,
+            takes.append({"voice": n, "files": _multi_write(audio, f"{i:02d}_{safe_name(n) or 'voice'}", out, n), "sim": sim, "err": err,
                           "badge": b, "duration": round(len(audio) / SR, 2)})
         mixed = None
         if mix:
-            m = mix_tracks(audios, SR); mixed = _multi_write(m, "mix", out)
+            m = mix_tracks(audios, SR); mixed = _multi_write(m, "mix", out, " + ".join(voices))
             _multi_history(stamp, m, {"title": re.sub(r"\s+", " ", text.strip())[:40], "language": g["lang"], "adapter": adapter,
                                       "voice": " + ".join(voices), "sentences": [re.sub(r"\s+", " ", text.strip())],
                                       "spans": [[0.0, round(len(m) / SR, 3)]], "mode": "simultaneous", "speakers": voices,
@@ -996,14 +1029,14 @@ def multi_consecutive(lines, language, adapter, quality, denoise, speed, pause_s
         texts, names = [t for _, t in rows], [v for v, _ in rows]
         flat = [re.sub(r"\s+", " ", t) for t in texts]
         srt = make_srt(flat, spans, prefixes=[f"[{n}] " for n in names])
-        files = _multi_write(audio, "dialogue", out)
+        files = _multi_write(audio, "dialogue", out, " + ".join(dict.fromkeys(names)))
         open(os.path.join(out, "dialogue.srt"), "w", encoding="utf-8").write(srt); files["srt"] = "dialogue.srt"
         open(os.path.join(out, "dialogue.txt"), "w", encoding="utf-8").write(
             "\n".join(f"{n}: {t}" for n, t in zip(names, flat)) + "\n"); files["txt"] = "dialogue.txt"
         out_lines = []
         for i, ((n, t), (_, items), (a, b)) in enumerate(zip(rows, groups, spans), 1):
             clip = f"line_{i:03d}_{safe_name(n) or 'voice'}.wav"
-            sf.write(os.path.join(out, clip), audio[int(round(a * SR)): int(round(b * SR))], SR, subtype="PCM_24")
+            write_generated(os.path.join(out, clip), audio[int(round(a * SR)): int(round(b * SR))], voice=n)
             sim, err, bd = _multi_summary(items)
             out_lines.append({"index": i, "voice": n, "text": t, "sim": sim, "err": err, "badge": bd,
                               "start": round(float(a), 3), "end": round(float(b), 3), "file": clip})

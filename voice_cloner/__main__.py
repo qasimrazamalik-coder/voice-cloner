@@ -1,8 +1,8 @@
 """Command line.
 
     python -m voice_cloner app   [--home DIR] [--share] [--port 7860]
-    python -m voice_cloner api   [--host 127.0.0.1] [--port 8000]      (backend for the Next.js studio in web/)
-    python -m voice_cloner up    [--ui https://your-studio.vercel.app] [--port 8000]   (API + public tunnel + key, prints a connect link)
+    python -m voice_cloner api   [--host 127.0.0.1] [--port 8000] [--open] [--new-key] [--no-key]   (backend for the studio; prints a connect link)
+    python -m voice_cloner up    [--ui https://your-studio.vercel.app] [--port 8000] [--new-key]   (API + public tunnel + key, prints a connect link)
     python -m voice_cloner say   --voice NAME --text "..." [--lang ur|en] [--out out.wav]
     python -m voice_cloner say   --ref clip.wav --file script.txt --quality Draft
     python -m voice_cloner say   --voice NAME --text "..." --model "Urdu fine-tune" [--no-fallback]
@@ -29,6 +29,70 @@ def _model(name):
     raise SystemExit(f"--model must match one of: {'; '.join(MODELS)} (or be a Hugging Face id / local path)")
 
 
+def _pairing_key(launch, home, rotate=False):
+    """(key, source): VOICE_CLONER_API_KEY if set, else the key saved in <home>/.api_key (created once, replaced with --new-key).
+    The key is exported to VOICE_CLONER_API_KEY so the API (and anything it starts) uses it."""
+    env = os.environ.get("VOICE_CLONER_API_KEY", "").strip()
+    if rotate:
+        _, path, _ = launch.load_or_create_key(home, rotate=True)
+        print(f"  New pairing key saved in {path}. Studios and links that used the old key must reconnect.")
+        if env: print("  Note: VOICE_CLONER_API_KEY is set in your environment and overrides the saved key.")
+    if env: key, source = env, "the VOICE_CLONER_API_KEY environment variable"
+    else:
+        key, path, _ = launch.load_or_create_key(home)
+        source = f"{path}  (make a new key with --new-key)"
+    if len(key) < 16: raise SystemExit("VOICE_CLONER_API_KEY is too short: use at least 16 random characters (or unset it to use the saved key).")
+    os.environ["VOICE_CLONER_API_KEY"] = key
+    return key, source
+
+
+def api_key_for(args, launch, home):
+    """(key, source) `api` runs with (("", "") for --no-key). Refuses key-less mode on anything but a loopback host."""
+    if args.no_key:
+        if args.new_key: raise SystemExit("--no-key and --new-key cannot be used together.")
+        if not launch.is_loopback(args.host):
+            raise SystemExit(f"Refusing to listen on {args.host} without a key: anyone on your network could use your voices and GPU. "
+                             "Drop --no-key (a pairing key is the default), or use --host 127.0.0.1.")
+        os.environ.pop("VOICE_CLONER_API_KEY", None)
+        return "", ""
+    return _pairing_key(launch, home, args.new_key)
+
+
+def print_banner(args, launch, key, source, hosted_ui, pair=""):
+    """What `api` prints on start: the local address, a one-click connect link (a one-time pairing code in the #fragment,
+    never the key), the key for manual entry, and a privacy warning."""
+    port = args.port
+    local = f"http://127.0.0.1:{port}"
+    ui = os.environ.get("VOICE_CLONER_UI")
+    ui = hosted_ui if ui is None else ui.strip()
+    print("\n  Voice Cloner API")
+    print(f"  Local address : {local}" + ("" if launch.is_loopback(args.host) else f"   (listening on {args.host}:{port})"))
+    if not key:
+        print("  Mode          : NO KEY (--no-key). Only this computer and the local dev studio (http://localhost:3000) can connect;")
+        print("                  the hosted studio is refused in this mode. Start without --no-key to use it.\n")
+        return ""
+    link = ""
+    if ui:
+        try: link = launch.connect_link(ui, local, key, pair=pair)
+        except ValueError: link = ""
+    if link:
+        print(f"  Connect link  : {link}")
+        print("                  Open it in your browser: it connects the studio to this backend. The link works once, for 10 minutes;")
+        print("                  restart the API (or use Settings → pair another device) for a new one.")
+    else:
+        print("  Studio        : open your studio's Settings and enter the address and key shown here.")
+    print(f"  API key       : {key}")
+    print(f"  Key from      : {source}")
+    print("\n  Keep this key private: anyone who has it can use this backend (your voices and GPU).")
+    if not launch.is_loopback(args.host):
+        print(f"  Listening on {args.host}: other devices on your network can reach this port (they still need the key).")
+    print("  Keep this window open; Ctrl+C stops the API.\n")
+    if args.open:
+        if link: launch.wait_and_open(link, args.host, port)
+        else: print("  (--open: there is no studio address to open; set VOICE_CLONER_UI)")
+    return link
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="voice-cloner", description="Urdu + English voice cloning (OmniVoice)")
     p.add_argument("--home", help="storage folder for voices / adapters / history (default ~/VoiceCloner or $VOICE_CLONER_HOME)")
@@ -40,14 +104,20 @@ def main(argv=None):
     a.add_argument("--host", default=None, help="e.g. 0.0.0.0 to allow other devices on your network")
     a.add_argument("--port", type=int, default=None)
 
-    b = sub.add_parser("api", help="start the HTTP API (FastAPI) used by the Next.js studio")
-    b.add_argument("--host", default="127.0.0.1", help="keep 127.0.0.1: the API has no login")
+    b = sub.add_parser("api", help="start the HTTP API (FastAPI) used by the studio; protected by a pairing key, prints a connect link")
+    b.add_argument("--host", default="127.0.0.1", help="keep 127.0.0.1 (this computer only) unless you know you need your network")
     b.add_argument("--port", type=int, default=8000)
+    b.add_argument("--open", action="store_true", help="open the connect link in your default browser once the API is up")
+    b.add_argument("--new-key", action="store_true", help="make a new pairing key (the old one, and every link signed with it, stops working)")
+    b.add_argument("--no-key", action="store_true", help="run without a key: only this computer and the local dev studio (localhost:3000) can connect; "
+                                                         "the hosted studio cannot. Only allowed with a loopback --host")
 
     u = sub.add_parser("up", help="run the API with a public HTTPS tunnel and an API key, and print a link that opens the hosted studio connected to it")
     u.add_argument("--port", type=int, default=8000)
     u.add_argument("--ui", default=os.environ.get("VOICE_CLONER_UI", ""), help="address of the hosted studio, e.g. https://voice-cloner-ten.vercel.app (or $VOICE_CLONER_UI)")
     u.add_argument("--no-tunnel", action="store_true", help="don't start cloudflared; only allow --ui and print the link for a local address")
+    u.add_argument("--new-key", action="store_true", help="make a new pairing key (the old one stops working)")
+    u.add_argument("--open", action="store_true", help="open the connect link in your default browser")
 
     s = sub.add_parser("say", help="render a script to an audio file")
     who = s.add_mutually_exclusive_group(required=True)
@@ -93,7 +163,7 @@ def main(argv=None):
     # These two are pure HTTP clients of the running API: never import the engine (torch) for them.
     if args.cmd == "mcp":
         from .mcp_server import serve
-        return serve(args.transport, args.host, args.port, args.api, allowed_hosts=args.allowed_host)
+        return serve(args.transport, args.host, args.port, args.api, allowed_hosts=args.allowed_host, home=args.home)
     if args.cmd == "agent":
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "ollama_agent.py")
@@ -112,28 +182,38 @@ def main(argv=None):
         try: import uvicorn
         except ImportError: raise SystemExit("This needs extra packages: pip install -r requirements-api.txt")
         from . import launch
-        key = os.environ.get("VOICE_CLONER_API_KEY", "").strip() or launch.new_key()
-        os.environ["VOICE_CLONER_API_KEY"] = key
-        ui = launch.origin_of(args.ui) if args.ui else ""
+        key, _ = _pairing_key(launch, engine.HOME, args.new_key)
+        from .api import HOSTED_UI as _hosted                      # (import order: the app reads its env when it is first built)
+        ui = launch.origin_of(args.ui) if args.ui else _hosted
         os.environ["VOICE_CLONER_CORS"] = launch.cors_with(os.environ.get("VOICE_CLONER_CORS"), ui)
         proc, api_url = None, f"http://127.0.0.1:{args.port}"
         if not args.no_tunnel:
             try: proc, api_url = launch.start_tunnel(args.port)
             except RuntimeError as e: raise SystemExit(str(e))
+            # the tunnel's hostname arrives in the Host header: allow exactly that name (DNS-rebinding check stays on)
+            os.environ["VOICE_CLONER_ALLOWED_HOSTS"] = ",".join(filter(None, [os.environ.get("VOICE_CLONER_ALLOWED_HOSTS", ""),
+                                                                               launch.urlsplit(api_url).hostname]))
+        from . import api as api_mod
+        app = api_mod.create_app()
+        link = launch.connect_link(ui, api_url, pair=api_mod.new_pair_code())
         print("\n  API address :", api_url)
         print("  API key     :", key)
-        if ui: print("\n  Open the studio already connected to this backend:\n  ", launch.connect_link(ui, api_url, key))
-        else: print("\n  No --ui given. In the hosted studio open Settings and enter the API address and key above.")
-        print("\n  Keep this window open. Anyone with the key can use your GPU; Ctrl+C stops everything.\n")
-        from .api import app
-        try: uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        print("\n  Open the studio already connected to this backend (the link works once, for 10 minutes):\n  ", link)
+        print("\n  Keep this window open. Keep the key private: anyone with it can use your voices and GPU. Ctrl+C stops everything.\n")
+        if args.open: launch.wait_and_open(link, "127.0.0.1", args.port)
+        try: uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", log_config=launch.uvicorn_log_config(),
+                         proxy_headers=True, forwarded_allow_ips="127.0.0.1")     # real client address from the tunnel (lockout)
         finally:
             if proc: proc.terminate()
     elif args.cmd == "api":
         try: import uvicorn
         except ImportError: raise SystemExit("The API needs extra packages: pip install -r requirements-api.txt")
-        from .api import app
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        from . import launch
+        key, source = api_key_for(args, launch, engine.HOME)
+        from .api import app, HOSTED_UI, new_pair_code
+        print_banner(args, launch, key, source, HOSTED_UI, pair=new_pair_code() if key else "")
+        # no proxy in front: never trust X-Forwarded-For (it would let anyone pick the address the lockout counts)
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info", log_config=launch.uvicorn_log_config(), proxy_headers=False)
     elif args.cmd == "say":
         text = args.text if args.text is not None else open(args.file, encoding="utf-8").read()
         language = {v: k for k, v in engine.LANG.items()}[args.lang]

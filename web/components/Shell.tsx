@@ -6,6 +6,7 @@ import { hasSavedApi } from "@/lib/api";
 import { Dict, Lang, useT } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { cx } from "./ui";
+import ConnectDialog from "./ConnectDialog";
 
 const NAV: [string, keyof Dict["nav"]][] = [
   ["/", "studio"], ["/guide", "guide"], ["/voices", "voices"], ["/multi", "multi"], ["/captures", "captures"], ["/live", "live"], ["/compare", "compare"],
@@ -20,8 +21,8 @@ function ConnPill() {
   const { status, errorStatus, conn } = useApp();
   const { t } = useT();
   const label = conn === "checking" ? t.shell.checking : conn === "offline" ? t.shell.offline
-    : status ? t.shell.connectedGpu(gpuName(status.gpu)) : errorStatus === 401 ? t.shell.keyNeeded : t.shell.connected;
-  const dot = conn === "online" && errorStatus === 401 ? "bg-warn" : conn === "online" && status ? (status.gpu.includes("No GPU") ? "bg-warn" : "bg-accent") : conn === "offline" ? "bg-bad" : "bg-mute";
+    : status ? t.shell.connectedGpu(gpuName(status.gpu)) : errorStatus === 401 || errorStatus === 429 ? t.shell.keyNeeded : t.shell.connected;
+  const dot = conn === "online" && (errorStatus === 401 || errorStatus === 429) ? "bg-warn" : conn === "online" && status ? (status.gpu.includes("No GPU") ? "bg-warn" : "bg-accent") : conn === "offline" ? "bg-bad" : "bg-mute";
   return (
     <Link href="/settings" data-testid="conn-pill" title={t.shell.pillTitle} aria-label={t.shell.pillAria(label)}
       className="inline-flex min-h-11 max-w-[16rem] items-center gap-2 rounded-full border border-line bg-panel px-3 text-xs text-mute hover:border-mute hover:text-text sm:min-h-8">
@@ -104,13 +105,14 @@ export default function Shell({ children }: { children: ReactNode }) {
       <OfflineBanner />
       {error && conn === "online" && (
         <p role="alert" className="mb-6 rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">
-          {errorStatus === 401
+          {errorStatus === 429 ? t.shell.locked(error) : errorStatus === 401
             ? <>{t.shell.keyError(error)}<Link href="/settings" className="underline">{t.shell.keyErrorLink}</Link>{t.shell.keyErrorTail}</>
             : t.shell.otherError(error)}
         </p>
       )}
       {noGpu && <p className="mb-6 rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">{t.shell.noGpu}</p>}
       <main id="main" tabIndex={-1} className="space-y-6 outline-none">{children}</main>
+      <ConnectDialog />
     </div>
   );
 }

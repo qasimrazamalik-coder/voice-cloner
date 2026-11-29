@@ -32,7 +32,7 @@ def final(evts):
 @pytest.fixture(scope="module")
 def voice(client, ref_clip):
     name = "apitest"
-    r = client.post("/api/voices", data={"name": name, "language": "Urdu", "ref_text": "میرا نام علی ہے۔"}, files={"file": ("ref.wav", WAV, "audio/wav")})
+    r = client.post("/api/voices", data={"name": name, "language": "Urdu", "ref_text": "میرا نام علی ہے۔", "consent": "true"}, files={"file": ("ref.wav", WAV, "audio/wav")})
     done = final(events(client, r))
     assert done["type"] == "done", done
     return name
@@ -129,7 +129,7 @@ def test_dataset_prepare_edit_and_clips(client, engine):
 
 
 def _dataset_flow(client):
-    r = client.post("/api/datasets/prepare", data={"name": "apids", "language": "Urdu", "min_len": "0.5", "max_len": "1.2"}, files=[("files", ("a.wav", WAV, "audio/wav"))])
+    r = client.post("/api/datasets/prepare", data={"name": "apids", "language": "Urdu", "min_len": "0.5", "max_len": "1.2", "consent": "true"}, files=[("files", ("a.wav", WAV, "audio/wav"))])
     done = final(events(client, r))
     assert done["type"] == "done", done
     clips = client.get("/api/datasets/apids/clips").json()["clips"]
@@ -257,7 +257,7 @@ def test_eval_and_candidates_over_http(client, engine, voice, ref_clip, monkeypa
     assert client.post("/api/eval/compare", json={"a": run_id, "b": run_id}).json()["verdict"] == "no clear difference"
     assert client.post("/api/eval", json={"voice": "../x"}).status_code == 400
     # candidates
-    r = client.post(f"/api/voices/{voice}/candidates", data={"language": "Urdu", "text": "کلپ۔"}, files={"file": ("c.wav", WAV, "audio/wav")})
+    r = client.post(f"/api/voices/{voice}/candidates", data={"language": "Urdu", "text": "کلپ۔", "consent": "true"}, files={"file": ("c.wav", WAV, "audio/wav")})
     cid = final(events(client, r))["result"]["id"]
     assert client.get(f"/api/voices/{voice}/candidates").json()["candidates"] == [cid]
     ranked = final(events(client, client.post(f"/api/voices/{voice}/candidates/score", json={"n_sentences": 2})))["result"]

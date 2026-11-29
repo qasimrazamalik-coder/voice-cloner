@@ -6,6 +6,7 @@ import { useApp } from "@/lib/store";
 import { show, useT } from "@/lib/i18n";
 import { useJob } from "@/lib/useJob";
 import VoiceBar from "@/components/VoiceBar";
+import { AiNotice } from "@/components/Asset";
 import { Button, Card, ErrorBox, Field, Select, Toggle, cx } from "@/components/ui";
 
 export default function Live() {
@@ -78,7 +79,7 @@ export default function Live() {
           <div className="mt-3 space-y-2"><ErrorBox message={speak.error ?? micErr} /></div>
         </Card>
       </div>
-      {dl && <a href={dl} download="live.wav" className="text-sm text-accent underline">{x.download}</a>}
+      {dl && <div><a href={dl} download="live.wav" className="text-sm text-accent underline">{x.download}</a><AiNotice className="mt-1" /></div>}
     </>
   );
 }

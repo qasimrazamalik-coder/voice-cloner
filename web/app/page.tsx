@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { asset, RenderResult, send } from "@/lib/api";
+import { RenderResult, send } from "@/lib/api";
+import { useAsset } from "@/lib/useAsset";
+import { AiNotice, AssetAudio, AssetLink } from "@/components/Asset";
 import { takeHandoff, useDraft } from "@/lib/draft";
 import EffectsPanel from "@/components/EffectsPanel";
 import ExportMenu from "@/components/ExportMenu";
@@ -25,6 +27,7 @@ export default function Studio() {
   const [fix, setFix] = useState("");
   const [rev, setRev] = useState(0);
   const result = retake.result ?? job.result;
+  const waveSrc = useAsset(result ? `${result.files.wav ?? ""}?v=${rev}` : null);
   const busy = job.running || retake.running || zip.running;
   const urdu = s.language === "Urdu";
   const draft = useDraft(text, setText);
@@ -93,17 +96,19 @@ export default function Studio() {
 
       {zip.result && (
         <Card title={x.batchReady}>
-          <a className="text-accent underline" href={asset(zip.result.zip)}>{x.downloadZip}</a>
+          <AssetLink className="text-accent underline" path={zip.result.zip}>{x.downloadZip}</AssetLink>
+          <AiNotice className="mt-1" />
           <pre className="mt-3 whitespace-pre-wrap text-xs text-mute">{zip.result.summary}</pre>
         </Card>
       )}
 
       {result && (
         <Card title={x.result} hint={x.resultHint}>
-          <Waveform key={`${result.stamp}-${rev}`} src={asset(`${result.files.wav ?? ""}?v=${rev}`)} parts={result.parts} selected={sel} onSelect={setSel} />
+          <Waveform key={`${result.stamp}-${rev}`} src={waveSrc} parts={result.parts} selected={sel} onSelect={setSel} />
           <div className="mt-3 flex flex-wrap gap-4 text-sm">
-            {Object.entries(result.files).map(([k, u]) => <a key={k} href={asset(u)} className="text-accent underline" download>{k.toUpperCase()}</a>)}
+            {Object.entries(result.files).map(([k, u]) => <AssetLink key={k} path={u} className="text-accent underline" download>{k.toUpperCase()}</AssetLink>)}
           </div>
+          <AiNotice className="mt-2" />
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <ExportMenu stamp={result.stamp} hasSrt={!!result.files.srt} />
           </div>
@@ -135,7 +140,7 @@ export default function Studio() {
           </ul>
           {part && (
             <div className="mt-4 space-y-3">
-              <audio key={`${sel}-${rev}`} controls className="w-full" src={asset(`/api/session/parts/${sel}/audio?v=${rev}`)} />
+              <AssetAudio key={`${sel}-${rev}`} controls className="w-full" path={`/api/session/parts/${sel}/audio?v=${rev}`} />
               <textarea value={fix} onChange={e => setFix(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={2}
                 className={cx("w-full rounded-lg border border-line bg-raise p-3", urdu && "urdu")} />
               <div className="flex items-center gap-3">

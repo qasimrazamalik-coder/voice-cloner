@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
-import { AdapterInfo, asset, Clip, ClipFlags, Estimate, get, send, upload } from "@/lib/api";
+import { AdapterInfo, Clip, ClipFlags, Estimate, get, send, upload } from "@/lib/api";
+import { AssetLink } from "@/components/Asset";
+import { Consent } from "@/components/controls";
 import { useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import { show, useT } from "@/lib/i18n";
@@ -87,8 +89,10 @@ export default function Train() {
     const r = await get<{ summary: string; clips: Clip[] }>(`/api/datasets/${encodeURIComponent(n)}/clips`);
     setClips(r.clips); setSummary(r.summary);
   };
+  const [consent, setConsent] = useState(false);
   const prepare = () => {
-    const f = new FormData(); f.append("name", name); f.append("language", lang); f.append("denoise", String(s.denoise));
+    if (!consent) return;
+    const f = new FormData(); f.append("name", name); f.append("language", lang); f.append("denoise", String(s.denoise)); f.append("consent", "true");
     files.forEach(x => f.append("files", x));
     void prep.start(() => upload("/api/datasets/prepare", f));
   };
@@ -106,8 +110,9 @@ export default function Train() {
           <Field label={x.language}><Select value={lang} onChange={e => setLang(e.target.value)}>{(status?.languages ?? []).map(l => <option key={l} value={l}>{show(t.lang, l)}</option>)}</Select></Field>
           <Field label={x.recordings}><input type="file" multiple accept="audio/*,video/*" onChange={e => setFiles([...(e.target.files ?? [])])} className="block w-full text-sm text-mute file:me-3 file:rounded-lg file:border-0 file:bg-raise file:px-3 file:py-2 file:text-text" /></Field>
         </div>
+        <div className="mt-4"><Consent checked={consent} onChange={setConsent} /></div>
         <div className="mt-4 flex flex-wrap items-center gap-4">
-          <Button onClick={prepare} disabled={!name.trim() || !files.length || prep.running}>{prep.running ? x.preparing : x.cut(files.length ? String(files.length) : "")}</Button>
+          <Button onClick={prepare} disabled={!name.trim() || !files.length || !consent || prep.running}>{prep.running ? x.preparing : x.cut(files.length ? String(files.length) : "")}</Button>
           <Toggle checked={s.denoise} onChange={v => set({ denoise: v })} label={x.cleanNoise} />
           <Field label=""><Select value={dsName} onChange={e => void loadDs(e.target.value)}><option value="">{x.openDs}</option>{status?.datasets.map(d => <option key={d}>{d}</option>)}</Select></Field>
         </div>
@@ -222,7 +227,7 @@ export default function Train() {
       <Card title={x.adapters} hint={x.adaptersHint}>
         <div className="flex flex-wrap items-end gap-4">
           <Field label={x.adapter}><Select value={adapter?.name ?? ""} onChange={e => void showAdapter(e.target.value)}><option value="">{x.choose}</option>{status?.adapters.map(a => <option key={a}>{a}</option>)}</Select></Field>
-          {adapter && <a href={asset(`/api/adapters/${encodeURIComponent(adapter.name)}/zip`)} download className="min-h-11 rounded-lg border border-line px-4 py-2 text-sm hover:border-mute sm:min-h-0">{x.zip}</a>}
+          {adapter && <AssetLink path={`/api/adapters/${encodeURIComponent(adapter.name)}/zip`} download className="min-h-11 rounded-lg border border-line px-4 py-2 text-sm hover:border-mute sm:min-h-0">{x.zip}</AssetLink>}
           {adapter && <Button variant="danger" onClick={() => void deleteAdapter()}>{x.del}</Button>}
         </div>
         {adapter && (

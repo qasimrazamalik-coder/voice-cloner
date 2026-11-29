@@ -118,6 +118,11 @@ def _badge_word(b):
 
 
 # ───────────────────────────── URL safety (SSRF) ─────────────────────────────
+def _allow_urls():
+    """audio_url is off unless the MCP server is started with VOICE_CLONER_MCP_ALLOW_URLS=1 (the SSRF checks below still apply)."""
+    return os.environ.get("VOICE_CLONER_MCP_ALLOW_URLS") == "1"
+
+
 def _allow_local_urls():
     return os.environ.get("VOICE_CLONER_MCP_ALLOW_LOCAL_URLS") == "1"
 
@@ -265,6 +270,10 @@ def _audio_source(args, tmpdir):
         if len(data) > _max_upload(): raise ToolError("audio file grew past the size limit while reading")
         return _safe_filename(os.path.basename(args[k]), "audio.wav"), data
     if k == "audio_url":
+        if not _allow_urls():
+            raise ToolError("audio_url is turned off on this MCP server (it would make your computer download from the internet). "
+                            "Pass audio_path (a file on this computer) or audio_base64 instead, or restart the MCP server with "
+                            "VOICE_CLONER_MCP_ALLOW_URLS=1 to allow public http(s) links (local/private addresses stay blocked).")
         p = _fetch_url(args[k], tmpdir)
         with open(p, "rb") as f: data = f.read()
         name = os.path.basename(p)
@@ -286,7 +295,10 @@ class ApiClient:
 
     def __init__(self, base_url=None, api_key=None, session=None, timeout=60):
         self.base_url = (base_url or os.environ.get("VOICE_CLONER_API") or DEFAULT_API).rstrip("/")
-        self.api_key = api_key if api_key is not None else os.environ.get("VOICE_CLONER_API_KEY", "")
+        if api_key is None:                     # env first, else the pairing key `python -m voice_cloner api` saved in <home>/.api_key
+            from .launch import read_key
+            api_key = os.environ.get("VOICE_CLONER_API_KEY", "").strip() or read_key()
+        self.api_key = api_key
         self.session = session or os.environ.get("VOICE_CLONER_MCP_SESSION") or self._default_session()
         self.timeout = timeout
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the API is local: never via a proxy
@@ -478,7 +490,7 @@ def _check(name, sp, v):
 # ───────────────────────────── tool definitions (OpenAI function-calling shape) ─────────────────────────────
 _AUDIO_PROPS = {
     "audio_path": {"type": "string", "maxLength": 1024, "description": "Absolute path of an audio file on this computer (wav, mp3, flac, ogg, opus, m4a, aac, webm). Preferred: nothing large passes through the chat."},
-    "audio_url": {"type": "string", "maxLength": 2048, "description": "Public http(s) link to an audio file. Local/private/metadata addresses are refused."},
+    "audio_url": {"type": "string", "maxLength": 2048, "description": "Public http(s) link to an audio file. Off unless the MCP server runs with VOICE_CLONER_MCP_ALLOW_URLS=1; local/private/metadata addresses are always refused."},
     "audio_base64": {"type": "string", "maxLength": 140_000_000, "description": "Audio bytes as base64. Only for small clips when no file path exists."},
 }
 
@@ -506,13 +518,15 @@ TOOLS = [
     {"name": "clone_voice",
      "description": "Create (or overwrite) a saved voice from a reference recording, then wait until it is ready (usually seconds to a minute). "
                     "Run check_reference first and fix problems. Providing the exact transcript of the clip noticeably improves the clone; omit it to let the system transcribe. "
-                    "Reusing an existing name replaces that voice, so check list_voices first. Returns {voice, message, voices_count}. Give exactly one audio source.",
+                    "Reusing an existing name replaces that voice, so check list_voices first. Returns {voice, message, voices_count}. Give exactly one audio source. "
+                    "Only clone a voice the user owns or has the speaker's permission to clone: ask the user to confirm that, then pass consent=true.",
      "parameters": _obj({"name": {"type": "string", "minLength": 1, "maxLength": 60, "description": "Name for the new voice, e.g. 'Ayesha'. Letters, digits, spaces, - and _."},
+                         "consent": {"type": "boolean", "description": "Required, must be true: the user confirmed they own this voice or have the speaker's permission to clone it. Never set it without asking the user."},
                          **_AUDIO_PROPS,
                          "transcript": {"type": "string", "maxLength": 2000, "description": "Exact words spoken in the reference clip (optional but recommended)."},
                          "language": {"type": "string", "enum": LANGUAGES, "default": "Urdu", "description": "Language spoken in the reference clip."},
                          "denoise": {"type": "boolean", "default": True, "description": "Remove background noise from the reference before cloning. Leave on unless the clip is already studio-clean."}},
-                        ["name"])},
+                        ["name", "consent"])},
     {"name": "speak",
      "description": "Turn text into speech in a cloned voice, wait for it, save the audio file locally and return its path. "
                     "Returns {file_path, format, duration (seconds), stamp, parts_total, weak_parts: [{index, text, badge: yellow|red, heard}], summary}. "
@@ -671,13 +685,17 @@ _NAME_RE = re.compile(r"^[\w][\w .\-]{0,59}$", re.UNICODE)
 
 
 def t_clone_voice(client, a, progress):
+    if a.get("consent") is not True:
+        raise ToolError("consent must be true: only clone a voice the user owns or has the speaker's permission to clone. "
+                        "Ask the user to confirm, then call clone_voice again with consent=true.")
     name = a["name"].strip()
     if not _NAME_RE.match(name): raise ToolError("name may contain letters, digits, spaces, '-', '_' and '.', and must start with a letter or digit")
     with tempfile.TemporaryDirectory(prefix="vcmcp_") as tmp:
         fname, data = _audio_source(a, tmp)
     existing = [v if isinstance(v, str) else v.get("name") for v in client.get("/api/voices").get("voices") or []]
     if progress: progress("uploading reference", None)
-    j = client.post_multipart("/api/voices", {"name": name, "language": a["language"], "ref_text": a.get("transcript", ""), "denoise": a["denoise"]},
+    j = client.post_multipart("/api/voices", {"name": name, "language": a["language"], "ref_text": a.get("transcript", ""), "denoise": a["denoise"],
+                                              "consent": True},
                               "file", fname, data)
     res = wait_job(client, j.get("job_id"), "Cloning", progress) or {}
     voices = res.get("voices") or []

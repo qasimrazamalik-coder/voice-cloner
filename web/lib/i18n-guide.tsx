@@ -27,17 +27,24 @@ export const guideEn = {
           <li>Choose <K>Runtime</K> → <K>Run all</K>. If Colab warns that the notebook is not from Google, click <K>Run anyway</K>.</li>
           <li>When asked, allow access to <strong>Google Drive</strong> — your voices, adapters and audio are saved in <C>MyDrive/VoiceCloner</C> so they survive the next session. If Colab asks to restart the session after installing, restart and choose <K>Run all</K> again.</li>
           <li>Wait. The first run installs everything and downloads the models (about 5–10 minutes). Keep the tab open.</li>
-          <li>A link appears that ends in <C>#api=…</C>. Click it. This studio opens and <strong>connects automatically</strong> — the pill at the top turns to <K>Connected</K>.</li>
+          <li>A link appears that ends in <C>#api=…</C>. Click it. This studio opens and asks you to confirm the address — check it is the link you just started and press <K>Connect</K>. The pill at the top turns to <K>Connected</K>.</li>
         </Steps>
         <Tip>Free Colab stops after some time without activity, and the link changes every time you start it. If the studio says “Not connected”, run the notebook again and open the new link.</Tip>
         <p className="text-xs text-mute">Seeing a <C>gradio.live</C> link instead? Cell 3 has <C>MODE = &quot;gradio&quot;</C> set, which starts the older all-in-one app. Change it back to <C>MODE = &quot;studio&quot;</C> and run cell 3 again to get the <C>#api=…</C> link.</p>
 
         <H3>Option B — your own PC</H3>
-        <p>Install <A href="https://git-scm.com/downloads">Git</A> and <A href="https://www.python.org/downloads/">Python</A> first, then open a terminal (on Windows: “Command Prompt” or “PowerShell”) and run these one by one:</p>
+        <p>Install <A href="https://www.python.org/downloads/">Python</A> 3.10 or newer first. Then get the project: <A href={`${REPO_URL}/archive/refs/heads/main.zip`}>download the ZIP</A> from GitHub and unzip it, or, if you have <A href="https://git-scm.com/downloads">Git</A>:</p>
         <Cmd label="download the project" code={`git clone ${REPO_URL}\ncd voice-cloner`} />
+        <Steps>
+          <li><strong>Windows:</strong> open the project folder and double-click <C>start-windows.bat</C>.</li>
+          <li><strong>Mac / Linux:</strong> open a terminal in the project folder and run <C>./start-mac-linux.sh</C>.</li>
+          <li>The first run installs everything and downloads the models — this takes several minutes. Leave the window open.</li>
+          <li>When it is ready, your browser opens this studio with the connect link. Press <K>Connect</K> in the box that asks to confirm the address — the pill at the top turns to <K>Connected</K>.</li>
+        </Steps>
+        <p>Prefer typing commands? Install once, then start the backend; <C>--open</C> opens the studio with the connect link for you:</p>
         <Cmd label="install" code="pip install -r requirements.txt -r requirements-api.txt" />
-        <Cmd label="start the backend" code="python -m voice_cloner api" />
-        <p>Leave that window open. This site talks to <C>http://127.0.0.1:8000</C> by default, so just reload this page. Your browser may ask to <strong>allow access to devices on your local network</strong> — choose <K>Allow</K>; that is how this website reaches the backend on your own computer.</p>
+        <Cmd label="start the backend" code="python -m voice_cloner api --open" />
+        <p>Leave that window open while you use the studio. Your browser may ask to <strong>allow access to devices on your local network</strong> — choose <K>Allow</K>; that is how this website reaches the backend on your own computer.</p>
         <p>Using the studio from another device (your phone, or a different computer)? Start it like this instead and open the link it prints:</p>
         <Cmd label="start with a shareable link" code="python -m voice_cloner up" />
         <p>You can also paste any backend address by hand in <A href="/settings">Settings</A> → <K>Backend address</K>.</p>
@@ -132,11 +139,13 @@ export const guideEn = {
       body: <>
         <dl className="space-y-4">
           <div><dt className="font-semibold">The pill says “Not connected”</dt>
-            <dd className="mt-1 text-text/80">The backend isn’t running or the address is wrong. On Colab: check the notebook is still running and open its newest <C>#api=…</C> link. On your PC: make sure the <C>python -m voice_cloner api</C> window is still open, then reload. Check <A href="/settings">Settings</A> → <K>Backend address</K>.</dd></div>
+            <dd className="mt-1 text-text/80">The backend isn’t running or the address is wrong. On Colab: check the notebook is still running and open its newest <C>#api=…</C> link. On your PC: make sure the backend window (<C>start-windows.bat</C>, <C>./start-mac-linux.sh</C> or <C>python -m voice_cloner api</C>) is still open, then reload. Check <A href="/settings">Settings</A> → <K>Backend address</K>.</dd></div>
           <div><dt className="font-semibold">Browser blocks the connection (CORS / local network)</dt>
             <dd className="mt-1 text-text/80">When the browser asks to allow access to devices on your local network, choose <K>Allow</K>. If you clicked Block, allow it again from the lock icon next to the address bar (site settings). Brave and some privacy extensions block local addresses — try Chrome or Edge, or use <C>python -m voice_cloner up</C> and its link.</dd></div>
-          <div><dt className="font-semibold">“The API rejected the request” / 401</dt>
-            <dd className="mt-1 text-text/80">The backend was started with an API key. Open the full link it printed (it includes the key), or paste the key in <A href="/settings">Settings</A> → <K>API key</K>.</dd></div>
+          <div><dt className="font-semibold">“The API rejected the request” / “Key needed” / 401</dt>
+            <dd className="mt-1 text-text/80">The backend always asks for its key. Open the newest connect link it printed (the launchers open it for you), or paste the key in <A href="/settings">Settings</A> → <K>API key</K>. After <C>--new-key</C>, old links and saved keys stop working — open the new link.</dd></div>
+          <div><dt className="font-semibold">“Too many wrong keys — wait 5 minutes” / 429</dt>
+            <dd className="mt-1 text-text/80">After 10 wrong keys in 5 minutes the backend refuses this browser for 5 minutes. Wait, then open the correct connect link or fix the key in <A href="/settings">Settings</A>.</dd></div>
           <div><dt className="font-semibold">Colab disconnected</dt>
             <dd className="mt-1 text-text/80">Free Colab stops after idle time or a few hours. Run <K>Runtime</K> → <K>Run all</K> again and open the new link — the address changes each time. If you allowed Google Drive, your voices are still there; otherwise they were lost with the session, so keep a copy of important voices with <K>Export profile</K>.</dd></div>
           <div><dt className="font-semibold">Out of GPU memory (CUDA out of memory)</dt>
@@ -155,7 +164,23 @@ export const guideEn = {
       title: "Privacy and consent",
       body: <>
         <Warn>Only clone voices you have permission to use — your own, or someone who has clearly agreed. Never use a cloned voice to trick, impersonate or harm anyone, and label AI-generated audio when you share it.</Warn>
-        <p>Your recordings and generated audio are processed on the backend you started (your PC or your Colab session), not on this website. This site stores only your settings and the backend address in your browser.</p>
+        <p>Your recordings and generated audio are processed on the backend you started (your PC or your Colab session), not on this website. This site stores only your settings, the backend address and its key in your browser.</p>
+      </>,
+    },
+    safety: {
+      title: "Staying safe",
+      body: <>
+        <Bullets>
+          <li><strong>Your backend runs only on your computer</strong> (or your own Colab session). The studio website never receives your audio — it goes straight from your browser to your own backend.</li>
+          <li><strong>The key is the password to your backend.</strong> The connect link carries a one-time pairing code that the studio trades for the key (links from older versions carry the key itself), so don’t share or post it. The studio always asks before connecting to a new address: only press <K>Connect</K> for a backend you just started yourself — never for a link someone sent you. To use another device, use <A href="/settings">Settings</A> → <K>Pair another device</K>. If the key leaks, make a new one and open the new link it prints:</li>
+        </Bullets>
+        <Cmd label="make a new key" code="python -m voice_cloner api --new-key" />
+        <Bullets>
+          <li>Don’t start the backend with <C>--host 0.0.0.0</C> or <C>--no-key</C> unless you know why: the first opens it to every device on your network, the second turns the password off.</li>
+          <li>Colab and <C>python -m voice_cloner up</C> links are public addresses: anyone who has the link can use your GPU and your voices. Keep them to yourself and stop the backend when you are done.</li>
+          <li><strong>Consent:</strong> only clone your own voice or one you have clear permission for. The studio asks you to confirm this every time you add a voice; never use a voice to impersonate, defraud or mislead anyone.</li>
+          <li><strong>AI disclosure:</strong> audio made here is labelled as AI-generated inside the file. Say so when you share it.</li>
+        </Bullets>
       </>,
     },
 };
@@ -185,17 +210,24 @@ export const guideUr: GuideDict = {
         <li><K>Runtime</K> ← <K>Run all</K> چنیں۔ اگر Colab کہے کہ یہ نوٹ بک Google کی نہیں تو <K>Run anyway</K> دبائیں۔</li>
         <li>جب پوچھا جائے تو <strong>Google Drive</strong> کی اجازت دیں — آپ کی آوازیں، اڈاپٹر اور آڈیو <C>MyDrive/VoiceCloner</C> میں محفوظ رہتے ہیں تاکہ اگلی بار بھی ملیں۔ اگر انسٹال کے بعد Colab سیشن ری اسٹارٹ کرنے کو کہے تو ری اسٹارٹ کریں اور دوبارہ <K>Run all</K> چنیں۔</li>
         <li>انتظار کریں۔ پہلی بار سب کچھ انسٹال ہوتا ہے اور ماڈل ڈاؤن لوڈ ہوتے ہیں (تقریباً 5 سے 10 منٹ)۔ ٹیب کھلا رکھیں۔</li>
-        <li>ایک لنک آئے گا جس کے آخر میں <C>#api=…</C> ہو گا۔ اس پر کلک کریں۔ یہ اسٹوڈیو کھلے گا اور <strong>خود جڑ جائے گا</strong> — اوپر کا نشان <K>کنکٹڈ</K> ہو جائے گا۔</li>
+        <li>ایک لنک آئے گا جس کے آخر میں <C>#api=…</C> ہو گا۔ اس پر کلک کریں۔ یہ اسٹوڈیو کھلے گا اور پتے کی تصدیق مانگے گا — دیکھیں کہ یہ وہی لنک ہے جو آپ نے ابھی شروع کیا، پھر <K>جوڑیں</K> دبائیں۔ اوپر کا نشان <K>کنکٹڈ</K> ہو جائے گا۔</li>
       </Steps>
       <Tip>مفت Colab کچھ دیر استعمال نہ ہونے پر بند ہو جاتا ہے، اور ہر بار شروع کرنے پر لنک بدل جاتا ہے۔ اگر اسٹوڈیو «کنکشن نہیں» دکھائے تو نوٹ بک دوبارہ چلائیں اور نیا لنک کھولیں۔</Tip>
       <p className="text-xs text-mute">اس کی جگہ <C>gradio.live</C> والا لنک آ رہا ہے؟ تو سیل 3 میں <C>MODE = &quot;gradio&quot;</C> لکھا ہے، جو پرانی سب-ایک-ساتھ ایپ چلاتا ہے۔ اسے واپس <C>MODE = &quot;studio&quot;</C> کریں اور سیل 3 دوبارہ چلائیں، <C>#api=…</C> والا لنک مل جائے گا۔</p>
 
       <H3>دوسرا طریقہ — اپنا کمپیوٹر</H3>
-      <p>پہلے <A href="https://git-scm.com/downloads">Git</A> اور <A href="https://www.python.org/downloads/">Python</A> انسٹال کریں، پھر ٹرمینل کھولیں (Windows پر «Command Prompt» یا «PowerShell») اور یہ کمانڈز ایک ایک کر کے چلائیں:</p>
+      <p>پہلے <A href="https://www.python.org/downloads/">Python</A> ‏3.10 یا نیا انسٹال کریں۔ پھر پروجیکٹ لیں: GitHub سے <A href={`${REPO_URL}/archive/refs/heads/main.zip`}>ZIP ڈاؤن لوڈ کریں</A> اور اسے کھول (unzip) لیں، یا اگر آپ کے پاس <A href="https://git-scm.com/downloads">Git</A> ہے تو:</p>
       <Cmd label="پروجیکٹ ڈاؤن لوڈ کریں" code={`git clone ${REPO_URL}\ncd voice-cloner`} />
+      <Steps>
+        <li><strong>Windows:</strong> پروجیکٹ کا فولڈر کھولیں اور <C>start-windows.bat</C> پر ڈبل کلک کریں۔</li>
+        <li><strong>Mac / Linux:</strong> پروجیکٹ کے فولڈر میں ٹرمینل کھولیں اور <C>./start-mac-linux.sh</C> چلائیں۔</li>
+        <li>پہلی بار سب کچھ انسٹال ہوتا ہے اور ماڈل ڈاؤن لوڈ ہوتے ہیں — اس میں کئی منٹ لگتے ہیں۔ ونڈو کھلی رہنے دیں۔</li>
+        <li>تیار ہوتے ہی آپ کا براؤزر یہ اسٹوڈیو کنکٹ لنک کے ساتھ کھولے گا۔ پتے کی تصدیق والے خانے میں <K>جوڑیں</K> دبائیں — اوپر کا نشان <K>کنکٹڈ</K> ہو جائے گا۔</li>
+      </Steps>
+      <p>کمانڈز لکھنا پسند ہے؟ ایک بار انسٹال کریں، پھر بیک اینڈ شروع کریں؛ <C>--open</C> کنکٹ لنک کے ساتھ اسٹوڈیو خود کھول دیتا ہے:</p>
       <Cmd label="انسٹال کریں" code="pip install -r requirements.txt -r requirements-api.txt" />
-      <Cmd label="بیک اینڈ شروع کریں" code="python -m voice_cloner api" />
-      <p>وہ ونڈو کھلی رہنے دیں۔ یہ سائٹ خود بخود <C>http://127.0.0.1:8000</C> سے بات کرتی ہے، اس لیے بس یہ صفحہ دوبارہ لوڈ کریں۔ براؤزر <strong>آپ کے لوکل نیٹ ورک کے آلات تک رسائی</strong> کی اجازت مانگ سکتا ہے — <K>Allow</K> چنیں؛ اسی طرح یہ ویب سائٹ آپ کے اپنے کمپیوٹر کے بیک اینڈ تک پہنچتی ہے۔</p>
+      <Cmd label="بیک اینڈ شروع کریں" code="python -m voice_cloner api --open" />
+      <p>جب تک اسٹوڈیو استعمال کر رہے ہیں وہ ونڈو کھلی رہنے دیں۔ براؤزر <strong>آپ کے لوکل نیٹ ورک کے آلات تک رسائی</strong> کی اجازت مانگ سکتا ہے — <K>Allow</K> چنیں؛ اسی طرح یہ ویب سائٹ آپ کے اپنے کمپیوٹر کے بیک اینڈ تک پہنچتی ہے۔</p>
       <p>اسٹوڈیو کسی اور آلے (فون یا دوسرا کمپیوٹر) سے استعمال کرنا ہے؟ تو اس کی جگہ یوں شروع کریں اور جو لنک آئے وہ کھولیں:</p>
       <Cmd label="شیئر ہونے والے لنک کے ساتھ شروع کریں" code="python -m voice_cloner up" />
       <p>آپ کسی بھی بیک اینڈ کا پتہ خود بھی <A href="/settings">سیٹنگز</A> ← <K>بیک اینڈ کا پتہ</K> میں ڈال سکتے ہیں۔</p>
@@ -290,11 +322,13 @@ export const guideUr: GuideDict = {
     body: <>
       <dl className="space-y-4">
         <div><dt className="font-semibold">اوپر «کنکشن نہیں» لکھا ہے</dt>
-          <dd className="mt-1 text-text/80">بیک اینڈ نہیں چل رہا یا پتہ غلط ہے۔ Colab پر: دیکھیں نوٹ بک ابھی چل رہی ہے اور اس کا تازہ ترین <C>#api=…</C> لنک کھولیں۔ اپنے کمپیوٹر پر: یقینی بنائیں کہ <C>python -m voice_cloner api</C> والی ونڈو ابھی کھلی ہے، پھر صفحہ دوبارہ لوڈ کریں۔ <A href="/settings">سیٹنگز</A> ← <K>بیک اینڈ کا پتہ</K> دیکھیں۔</dd></div>
+          <dd className="mt-1 text-text/80">بیک اینڈ نہیں چل رہا یا پتہ غلط ہے۔ Colab پر: دیکھیں نوٹ بک ابھی چل رہی ہے اور اس کا تازہ ترین <C>#api=…</C> لنک کھولیں۔ اپنے کمپیوٹر پر: یقینی بنائیں کہ بیک اینڈ والی ونڈو (<C>start-windows.bat</C>، <C>./start-mac-linux.sh</C> یا <C>python -m voice_cloner api</C>) ابھی کھلی ہے، پھر صفحہ دوبارہ لوڈ کریں۔ <A href="/settings">سیٹنگز</A> ← <K>بیک اینڈ کا پتہ</K> دیکھیں۔</dd></div>
         <div><dt className="font-semibold">براؤزر کنکشن روک رہا ہے (CORS / لوکل نیٹ ورک)</dt>
           <dd className="mt-1 text-text/80">جب براؤزر لوکل نیٹ ورک کے آلات تک رسائی کی اجازت مانگے تو <K>Allow</K> چنیں۔ اگر آپ نے Block دبا دیا تھا تو ایڈریس بار کے ساتھ تالے کے نشان (site settings) سے دوبارہ اجازت دیں۔ Brave اور کچھ پرائیویسی ایکسٹینشنز لوکل پتے روکتی ہیں — Chrome یا Edge آزمائیں، یا <C>python -m voice_cloner up</C> اور اس کا لنک استعمال کریں۔</dd></div>
-        <div><dt className="font-semibold">«API نے درخواست رد کر دی» / 401</dt>
-          <dd className="mt-1 text-text/80">بیک اینڈ API کلید کے ساتھ شروع کیا گیا ہے۔ اس کا دکھایا ہوا پورا لنک کھولیں (اس میں کلید شامل ہوتی ہے)، یا کلید <A href="/settings">سیٹنگز</A> ← <K>API کلید</K> میں ڈالیں۔</dd></div>
+        <div><dt className="font-semibold">«API نے درخواست رد کر دی» / «کلید (key) چاہیے» / 401</dt>
+          <dd className="mt-1 text-text/80">بیک اینڈ ہمیشہ اپنی کلید مانگتا ہے۔ اس کا دکھایا ہوا تازہ ترین کنکٹ لنک کھولیں (لانچر اسے خود کھول دیتے ہیں)، یا کلید <A href="/settings">سیٹنگز</A> ← <K>API کلید</K> میں ڈالیں۔ <C>--new-key</C> کے بعد پرانے لنک اور محفوظ کلید کام نہیں کرتے — نیا لنک کھولیں۔</dd></div>
+        <div><dt className="font-semibold">«بہت زیادہ غلط کلیدیں — 5 منٹ انتظار کریں» / 429</dt>
+          <dd className="mt-1 text-text/80">5 منٹ میں 10 غلط کلیدوں کے بعد بیک اینڈ اس براؤزر کو 5 منٹ کے لیے روک دیتا ہے۔ انتظار کریں، پھر درست کنکٹ لنک کھولیں یا <A href="/settings">سیٹنگز</A> میں کلید ٹھیک کریں۔</dd></div>
         <div><dt className="font-semibold">Colab بند ہو گیا</dt>
           <dd className="mt-1 text-text/80">مفت Colab کچھ دیر خالی رہنے پر یا چند گھنٹوں بعد بند ہو جاتا ہے۔ <K>Runtime</K> ← <K>Run all</K> دوبارہ چلائیں اور نیا لنک کھولیں — پتہ ہر بار بدلتا ہے۔ اگر آپ نے Google Drive کی اجازت دی تھی تو آپ کی آوازیں وہیں ہیں؛ ورنہ وہ سیشن کے ساتھ ختم ہو گئیں، اس لیے اہم آوازوں کی کاپی <K>پروفائل ایکسپورٹ کریں</K> سے رکھیں۔</dd></div>
         <div><dt className="font-semibold">GPU کی میموری ختم (CUDA out of memory)</dt>
@@ -313,7 +347,23 @@ export const guideUr: GuideDict = {
     title: "رازداری اور اجازت",
     body: <>
       <Warn>صرف وہی آوازیں کلون کریں جن کی آپ کو اجازت ہو — اپنی، یا اس شخص کی جس نے صاف طور پر رضامندی دی ہو۔ کلون آواز کو کبھی کسی کو دھوکا دینے، کسی کا روپ دھارنے یا نقصان پہنچانے کے لیے استعمال نہ کریں، اور شیئر کرتے وقت بتائیں کہ آواز AI سے بنی ہے۔</Warn>
-      <p>آپ کی ریکارڈنگز اور بنی ہوئی آڈیو اسی بیک اینڈ پر پروسیس ہوتی ہیں جو آپ نے شروع کیا (آپ کا کمپیوٹر یا آپ کا Colab سیشن)، اس ویب سائٹ پر نہیں۔ یہ سائٹ آپ کے براؤزر میں صرف آپ کی سیٹنگز اور بیک اینڈ کا پتہ رکھتی ہے۔</p>
+      <p>آپ کی ریکارڈنگز اور بنی ہوئی آڈیو اسی بیک اینڈ پر پروسیس ہوتی ہیں جو آپ نے شروع کیا (آپ کا کمپیوٹر یا آپ کا Colab سیشن)، اس ویب سائٹ پر نہیں۔ یہ سائٹ آپ کے براؤزر میں صرف آپ کی سیٹنگز، بیک اینڈ کا پتہ اور اس کی کلید رکھتی ہے۔</p>
+    </>,
+  },
+  safety: {
+    title: "محفوظ رہیں",
+    body: <>
+      <Bullets>
+        <li><strong>آپ کا بیک اینڈ صرف آپ کے کمپیوٹر پر چلتا ہے</strong> (یا آپ کے اپنے Colab سیشن میں)۔ اسٹوڈیو کی ویب سائٹ کو آپ کی آڈیو کبھی نہیں ملتی — وہ سیدھی آپ کے براؤزر سے آپ کے اپنے بیک اینڈ تک جاتی ہے۔</li>
+        <li><strong>کلید آپ کے بیک اینڈ کا پاس ورڈ ہے۔</strong> کنکٹ لنک میں ایک بار چلنے والا pairing کوڈ ہوتا ہے جس کے بدلے اسٹوڈیو کلید لیتا ہے (پرانے ورژن کے لنک میں خود کلید ہوتی ہے)، اس لیے لنک کسی کو نہ بھیجیں اور نہ کہیں پوسٹ کریں۔ نئے پتے سے جڑنے سے پہلے اسٹوڈیو ہمیشہ پوچھتا ہے: <K>جوڑیں</K> صرف اسی بیک اینڈ کے لیے دبائیں جو آپ نے ابھی خود شروع کیا ہو — کسی کے بھیجے ہوئے لنک کے لیے کبھی نہیں۔ دوسرا آلہ جوڑنے کے لیے <A href="/settings">سیٹنگز</A> ← <K>دوسرا آلہ جوڑیں</K> استعمال کریں۔ اگر کلید لیک ہو جائے تو نئی بنائیں اور جو نیا لنک آئے وہ کھولیں:</li>
+      </Bullets>
+      <Cmd label="نئی کلید بنائیں" code="python -m voice_cloner api --new-key" />
+      <Bullets>
+        <li>جب تک وجہ معلوم نہ ہو، بیک اینڈ کو <C>--host 0.0.0.0</C> یا <C>--no-key</C> کے ساتھ شروع نہ کریں: پہلا اسے آپ کے نیٹ ورک کے ہر آلے کے لیے کھول دیتا ہے، دوسرا پاس ورڈ بند کر دیتا ہے۔</li>
+        <li>Colab اور <C>python -m voice_cloner up</C> کے لنک عوامی پتے ہیں: جس کے پاس بھی لنک ہو وہ آپ کا GPU اور آپ کی آوازیں استعمال کر سکتا ہے۔ انہیں اپنے تک رکھیں اور کام ختم ہونے پر بیک اینڈ بند کر دیں۔</li>
+        <li><strong>اجازت:</strong> صرف اپنی آواز کلون کریں یا وہ جس کی آپ کو صاف اجازت ہو۔ ہر نئی آواز شامل کرتے وقت اسٹوڈیو آپ سے اس کی تصدیق مانگتا ہے؛ کسی آواز کو کبھی کسی کا روپ دھارنے، فراڈ یا گمراہ کرنے کے لیے استعمال نہ کریں۔</li>
+        <li><strong>AI کی وضاحت:</strong> یہاں بنی آڈیو فائل کے اندر AI سے بنی ہوئی کا لیبل لگا ہوتا ہے۔ شیئر کرتے وقت بتا دیں کہ یہ AI آواز ہے۔</li>
+      </Bullets>
     </>,
   },
 };

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { asset, Part, RenderResult, send } from "@/lib/api";
+import { Part, RenderResult, send } from "@/lib/api";
+import { AssetAudio } from "@/components/Asset";
 import { renderBody, useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import { useT } from "@/lib/i18n";
@@ -42,7 +43,7 @@ function Side({ title, cfg, setCfg, job, urdu, models, adapters, base, auto }: {
         <ErrorBox message={job.error} />
         {r && (
           <>
-            <audio controls className="w-full" src={asset(r.files.wav ?? "")} aria-label={x.audio(title)} />
+            <AssetAudio controls className="w-full" path={r.files.wav ?? ""} aria-label={x.audio(title)} />
             <Summary parts={r.parts} />
             <ul className="divide-y divide-line rounded-lg border border-line">
               {r.parts.map(p => (

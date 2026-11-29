@@ -1,5 +1,6 @@
 "use client";
 import { ReactNode } from "react";
+import { useT } from "@/lib/i18n";
 
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(" ");
 
@@ -38,15 +39,16 @@ export function Button({ variant = "primary", className, ...p }: React.ButtonHTM
 }
 
 export function Progress({ frac, desc, running, onCancel, cancelling }: { frac: number; desc: string; running: boolean; onCancel?: () => void; cancelling?: boolean }) {
+  const { t } = useT();
   if (!running) return null;
   return (
     <div role="status" aria-live="polite" className="space-y-1.5">
-      <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(frac * 100)} aria-label="Progress" className="h-1.5 overflow-hidden rounded-full bg-raise">
+      <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(frac * 100)} aria-label={t.common.progress} className="h-1.5 overflow-hidden rounded-full bg-raise">
         <div className="h-full rounded-full bg-accent transition-all duration-300 motion-reduce:transition-none" style={{ width: `${Math.round(frac * 100)}%` }} />
       </div>
       <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-mute">{cancelling ? "Cancelling — stops after the current sentence…" : desc}</p>
-        {onCancel && <button type="button" onClick={onCancel} disabled={cancelling} className="min-h-11 shrink-0 rounded-lg border border-line px-3 text-xs text-mute hover:border-mute hover:text-text disabled:opacity-50 sm:min-h-8">Cancel</button>}
+        <p className="text-xs text-mute">{cancelling ? t.common.cancelling : desc}</p>
+        {onCancel && <button type="button" onClick={onCancel} disabled={cancelling} className="min-h-11 shrink-0 rounded-lg border border-line px-3 text-xs text-mute hover:border-mute hover:text-text disabled:opacity-50 sm:min-h-8">{t.common.cancel}</button>}
       </div>
     </div>
   );

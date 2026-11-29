@@ -8,6 +8,15 @@ import conftest  # noqa: F401 — installs the torch/librosa/omnivoice stand-ins
 from voice_cloner import engine
 engine.configure(os.environ["VOICE_CLONER_HOME"], os.environ["VOICE_CLONER_WORK"])
 engine.M["asr_failed"] = engine.M["spk_failed"] = True
+# Two ready-made voices, so multi-voice (POST /api/multi, which needs at least 2) can be tried straight away.
+# Named to sort after "e2e-voice"; set STUB_NO_SEED=1 to start with an empty voice library.
+if not os.environ.get("STUB_NO_SEED"):
+    import soundfile
+    for _name, _pitch, _text in (("stub-ali", 180, "میرا نام علی ہے۔"), ("stub-sara", 260, "میرا نام سارہ ہے۔")):
+        _d = os.path.join(engine.VOICES, _name); os.makedirs(_d, exist_ok=True)
+        _t = engine.np.linspace(0, 6, 24000 * 6, dtype=engine.np.float32)
+        soundfile.write(os.path.join(_d, "ref.wav"), (engine.np.sin(2 * engine.np.pi * _pitch * _t) * 0.3).astype(engine.np.float32), 24000)
+        open(os.path.join(_d, "ref.txt"), "w", encoding="utf-8").write(_text)
 if os.environ.get("STUB_JUDGE"):
     # Pretend the judges are running: sentences containing "دوسرا" come out weak, "تیسرا" fair, the rest strong — to see the score colours in the UI.
     def _judge(wav, spoken, lang, ref_emb):

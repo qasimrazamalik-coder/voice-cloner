@@ -3,16 +3,18 @@ import { RefObject, useEffect, useRef } from "react";
 import { TranscribeLanguage, TranscribeResult, upload } from "@/lib/api";
 import { clock, useRecorder } from "@/lib/useRecorder";
 import { useJob } from "@/lib/useJob";
+import { useT } from "@/lib/i18n";
 import { LevelMeter, btn } from "./controls";
 import { cx } from "./ui";
 
 const CAP = 120;
 
 /** Tap to dictate: records, sends the clip for transcription (kept in Captures as "dictation"), and types the text in at the cursor of the target textarea. */
-export default function MicButton({ target, value, onChange, language = "Auto", label = "Dictate", className }: {
+export default function MicButton({ target, value, onChange, language = "Auto", label, className }: {
   target: RefObject<HTMLTextAreaElement | null>; value: string; onChange: (v: string) => void; language?: TranscribeLanguage; label?: string; className?: string;
 }) {
   const job = useJob<TranscribeResult>();
+  const { t } = useT(); const m = t.mic; const name = label ?? t.studio.dictate;
   const caret = useRef<number | null>(null);
   const latest = useRef(value); latest.current = value;
   const rec = useRecorder(CAP, r => {
@@ -36,18 +38,18 @@ export default function MicButton({ target, value, onChange, language = "Auto", 
   }, [job.result]);
 
   const recording = rec.state === "recording", busy = job.running;
-  const status = rec.state === "asking" ? "Waiting for microphone permission…" : recording ? `Recording ${clock(rec.elapsed)} of ${clock(CAP)}. Press again to stop.` : busy ? "Turning speech into text…" : job.result && !job.result.text.trim() ? "No speech was detected." : "";
+  const status = rec.state === "asking" ? m.asking : recording ? m.recording(clock(rec.elapsed), clock(CAP)) : busy ? m.turning : job.result && !job.result.text.trim() ? m.noSpeech : "";
 
   return (
     <div className={cx("flex flex-wrap items-center gap-3", className)}>
       <button type="button" onClick={recording ? rec.stop : () => void rec.start()} disabled={busy || rec.state === "asking"}
-        aria-pressed={recording} aria-label={recording ? "Stop dictation" : label}
+        aria-pressed={recording} aria-label={recording ? m.stopAria : name}
         className={btn(recording ? "danger" : "ghost", "gap-2")}>
         <span aria-hidden className={cx("size-2.5 rounded-full", recording ? "bg-bad" : "bg-mute")} />
-        {recording ? `Stop ${clock(rec.elapsed)}` : busy ? "Transcribing…" : label}
+        {recording ? m.stop(clock(rec.elapsed)) : busy ? m.transcribing : name}
       </button>
       {recording && <div className="w-28 sm:w-40"><LevelMeter level={rec.level} active /></div>}
-      <span role="status" aria-live="polite" className="text-xs text-mute">{rec.capped ? "Reached the 2 minute dictation limit. " : ""}{status}</span>
+      <span role="status" aria-live="polite" className="text-xs text-mute">{rec.capped ? m.capped : ""}{status}</span>
       {(rec.error || job.error) && <p role="alert" className="basis-full rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{rec.error ?? job.error}</p>}
     </div>
   );

@@ -2,12 +2,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { asset, bundlePath, exportPath } from "@/lib/api";
 import { useExportMeta } from "@/lib/useExportMeta";
+import { useT } from "@/lib/i18n";
 import { Check, SmallButton, btn, tall } from "./controls";
 import { Field, Select, cx } from "./ui";
 
 /** Export popover for one history entry: format, sample rate, loudness, effects preset, an 8 second preview, a download and a zip bundle. On phones it opens as a sheet from the bottom edge. */
 export default function ExportMenu({ stamp, hasSrt = true, align = "left" }: { stamp: string; hasSrt?: boolean; align?: "left" | "right" }) {
   const [open, setOpen] = useState(false);
+  const { t } = useT(); const x = t.export;
   const id = useId();
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
   const { meta, error, reload, fallback } = useExportMeta(open);
@@ -38,44 +40,44 @@ export default function ExportMenu({ stamp, hasSrt = true, align = "left" }: { s
   return (
     <div ref={root} className="relative inline-block">
       <button ref={trigger} type="button" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(o => !o)} className={btn("ghost", "gap-2")}>
-        Export options
+        {x.trigger}
         <svg aria-hidden viewBox="0 0 12 12" className={cx("size-3 transition-transform motion-reduce:transition-none", open && "rotate-180")}><path d="M2 4.5 6 8.5l4-4" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>
       </button>
       {open && (
         <>
           <div aria-hidden className="fixed inset-0 z-30 bg-ink/70 sm:hidden" />
-          <div ref={panel} id={id} role="dialog" aria-label={`Export options for ${stamp}`}
-            className={cx("fixed inset-x-3 bottom-3 z-40 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-xl border border-line bg-panel p-4 shadow-xl shadow-black/40 sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-full sm:mt-2 sm:w-[360px]", align === "right" ? "sm:right-0" : "sm:left-0")}>
+          <div ref={panel} id={id} role="dialog" aria-label={x.dialog(stamp)}
+            className={cx("fixed inset-x-3 bottom-3 z-40 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-xl border border-line bg-panel p-4 shadow-xl shadow-black/40 sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-full sm:mt-2 sm:w-[360px]", align === "right" ? "sm:end-0" : "sm:start-0")}>
             <div className="flex items-center justify-between sm:hidden">
-              <p className="text-sm font-semibold">Export</p>
-              <SmallButton tone="quiet" onClick={() => { setOpen(false); trigger.current?.focus(); }}>Close</SmallButton>
+              <p className="text-sm font-semibold">{x.title}</p>
+              <SmallButton tone="quiet" onClick={() => { setOpen(false); trigger.current?.focus(); }}>{t.common.close}</SmallButton>
             </div>
-            {error && <p className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">Couldn’t load all export options ({error}). WAV and MP3 still work. <button type="button" onClick={reload} className="underline">Retry</button></p>}
+            {error && <p className="mb-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{x.loadErr(error)}<button type="button" onClick={reload} className="underline">{x.retry}</button></p>}
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Format"><Select className={tall} value={format} onChange={e => setFormat(e.target.value)}>{m.formats.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}</Select></Field>
-              <Field label="Sample rate"><Select className={tall} value={rate} onChange={e => setRate(e.target.value)}><option value="">Original</option>{m.sample_rates.map(r => <option key={r} value={r}>{r.toLocaleString()} Hz</option>)}</Select></Field>
+              <Field label={x.format}><Select className={tall} value={format} onChange={e => setFormat(e.target.value)}>{m.formats.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}</Select></Field>
+              <Field label={x.rate}><Select className={tall} value={rate} onChange={e => setRate(e.target.value)}><option value="">{x.original}</option>{m.sample_rates.map(r => <option key={r} value={r}>{r.toLocaleString()} Hz</option>)}</Select></Field>
             </div>
             <div className="mt-3 space-y-3">
-              <Field label="Effects preset">
+              <Field label={x.preset}>
                 <Select className={tall} value={preset} onChange={e => setPreset(e.target.value)} disabled={!m.presets.length}>
-                  <option value="">None</option>
-                  {m.presets.map(p => <option key={p.name} value={p.name}>{p.name}{p.builtin ? "" : " (yours)"}</option>)}
+                  <option value="">{x.none}</option>
+                  {m.presets.map(p => <option key={p.name} value={p.name}>{p.name}{p.builtin ? "" : x.yours}</option>)}
                 </Select>
               </Field>
-              <Check checked={normalize} onChange={setNormalize} label="Normalise loudness" />
+              <Check checked={normalize} onChange={setNormalize} label={x.normalise} />
             </div>
 
             <div className="mt-4 space-y-2 border-t border-line pt-4">
               <div className="flex flex-wrap items-center gap-2">
-                <SmallButton onClick={() => setPreview(p => !p)} aria-pressed={preview}>{preview ? "Hide preview" : "Preview 8 s"}</SmallButton>
-                <a href={asset(exportPath(stamp, opts))} download className={btn("accent")}>Download {fmt?.label ?? format.toUpperCase()}</a>
+                <SmallButton onClick={() => setPreview(p => !p)} aria-pressed={preview}>{preview ? x.hidePreview : x.preview}</SmallButton>
+                <a href={asset(exportPath(stamp, opts))} download className={btn("accent")}>{x.download(fmt?.label ?? format.toUpperCase())}</a>
               </div>
-              {preview && <audio key={asset(exportPath(stamp, { ...opts, preview: true }))} controls autoPlay className="w-full" src={asset(exportPath(stamp, { ...opts, preview: true }))} aria-label="Export preview, first 8 seconds" />}
-              {fmt?.lossy && <p className="text-xs text-mute">{fmt.label} is lossy: smaller file, some detail removed.</p>}
+              {preview && <audio key={asset(exportPath(stamp, { ...opts, preview: true }))} controls autoPlay className="w-full" src={asset(exportPath(stamp, { ...opts, preview: true }))} aria-label={x.previewAria} />}
+              {fmt?.lossy && <p className="text-xs text-mute">{x.lossy(fmt.label)}</p>}
             </div>
 
             <div role="group" aria-labelledby={`${id}-zip`} className="mt-4 space-y-3 border-t border-line pt-4">
-              <p id={`${id}-zip`} className="text-xs font-medium text-mute">Bundle (zip)</p>
+              <p id={`${id}-zip`} className="text-xs font-medium text-mute">{x.bundle}</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {m.formats.map(f => (
                   <label key={f.id} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:min-h-8">
@@ -84,10 +86,10 @@ export default function ExportMenu({ stamp, hasSrt = true, align = "left" }: { s
                 ))}
               </div>
               <div className="flex flex-wrap gap-x-4">
-                <Check checked={stems} onChange={setStems} label="One file per sentence" />
-                {hasSrt && <Check checked={srt} onChange={setSrt} label="Subtitles (SRT)" />}
+                <Check checked={stems} onChange={setStems} label={x.stems} />
+                {hasSrt && <Check checked={srt} onChange={setSrt} label={x.srt} />}
               </div>
-              <a href={asset(bundlePath(stamp, { formats: zipFormats, stems, srt: hasSrt && srt }))} download className={btn("ghost")}>Download bundle (zip)</a>
+              <a href={asset(bundlePath(stamp, { formats: zipFormats, stems, srt: hasSrt && srt }))} download className={btn("ghost")}>{x.downloadBundle}</a>
             </div>
           </div>
         </>

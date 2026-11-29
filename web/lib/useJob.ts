@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cancelJob, JobEvent, listen } from "./api";
+import { useT } from "./i18n";
 
 export type JobState<R> = {
   running: boolean; jobId: string | null; cancelling: boolean; frac: number; desc: string; log: string; markdown: string; heard: string;
@@ -14,11 +15,12 @@ export function useJob<R = unknown>(onAudio?: (sr: number, pcm: string) => void)
   const stop = useRef<(() => void) | null>(null);
   const jobRef = useRef<string | null>(null);
   const audio = useRef(onAudio); audio.current = onAudio;
+  const { t } = useT(); const tr = useRef(t); tr.current = t;
   useEffect(() => () => stop.current?.(), []);
 
   const start = useCallback(async (kick: () => Promise<{ job_id: string }>) => {
     stop.current?.();
-    setState({ ...idle<R>(), running: true, desc: "Queued…" });
+    setState({ ...idle<R>(), running: true, desc: tr.current.common.queued });
     try {
       const { job_id } = await kick();
       jobRef.current = job_id; setState(s => ({ ...s, jobId: job_id }));
@@ -32,7 +34,7 @@ export function useJob<R = unknown>(onAudio?: (sr: number, pcm: string) => void)
             case "heard": return { ...s, heard: e.text };
             case "train": return { ...s, log: e.log, desc: e.status, train: { status: e.status, points: e.points } };
             case "done": return { ...s, running: false, cancelling: false, frac: 1, result: (e.result ?? null) as R | null };
-            case "error": return { ...s, running: false, cancelling: false, error: e.message === "Cancelled" ? "Cancelled." : e.message };
+            case "error": return { ...s, running: false, cancelling: false, error: e.message === "Cancelled" ? tr.current.common.cancelled : e.message.startsWith("Lost connection to the API") ? tr.current.common.lostConnection : e.message };
             default: return s;
           }
         });

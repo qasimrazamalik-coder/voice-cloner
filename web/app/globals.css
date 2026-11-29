@@ -12,7 +12,7 @@
   --color-warn: #e5b562;
   --color-bad: #e5736b;
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-urdu: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Alvi Nastaleeq", "Noto Naskh Arabic", "Segoe UI", Tahoma, serif;
+  --font-urdu: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Urdu Typesetting", "Alvi Nastaleeq", "Noto Naskh Arabic", "Segoe UI", Tahoma, serif;
 }
 
 html, body { background: var(--color-ink); color: var(--color-text); font-family: var(--font-sans); }
@@ -24,3 +24,18 @@ input, select, textarea { color-scheme: dark; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---- Urdu interface (html[lang=ur], dir=rtl) ----
+   Nastaliq needs more room: a larger size and ~2 line-height so tall letters and dots never clip. Code, commands and
+   form fields keep the Latin stack (what users type is mixed; `.urdu` fields opt back in to Nastaliq). */
+.urdu-ui { font-family: var(--font-urdu); }
+html[lang="ur"] body { font-family: var(--font-urdu); }
+html[lang="ur"] body :where(*) { line-height: 2; }
+html[lang="ur"] .text-xs { font-size: 0.8125rem; }
+html[lang="ur"] .text-sm { font-size: 0.9375rem; }
+html[lang="ur"] .text-\[11px\] { font-size: 0.75rem; }
+html[lang="ur"] :is(code, pre, kbd, samp, .font-mono, input, textarea, audio) { font-family: var(--font-sans); line-height: 1.6; }
+html[lang="ur"] :is(code, pre, kbd, samp, .font-mono) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+html[lang="ur"] :is(textarea, input).urdu { font-family: var(--font-urdu); line-height: 2.1; }
+html[lang="ur"] .tracking-tight, html[lang="ur"] .tracking-wide, html[lang="ur"] .tracking-wider { letter-spacing: 0; }
+html[lang="ur"] .uppercase { text-transform: none; }

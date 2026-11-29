@@ -82,7 +82,9 @@ npm run dev                           # studio on http://localhost:3000
 
 The voice, language, **speech model**, adapter and **auto-fix/fallback** choice live in one bar shared by every page and are remembered in the browser. Renders, live streaming and training run as jobs on a single GPU worker and report progress over Server-Sent Events. Streamed audio plays as it arrives.
 
-The API has **no login** and is meant for one person on `127.0.0.1`. CORS only allows `localhost:3000`; set `VOICE_CLONER_CORS="https://your.site"` to change it. Do not expose it to the internet without your own authentication in front.
+The API has **no login** and is meant for one person on `127.0.0.1`. Without a key, browsers may only call it from `localhost:3000` and the hosted studio at `https://voice-cloner-ten.vercel.app` (so the public studio can use a backend on your own PC; Chrome's local-network permission preflight is answered for those origins). `VOICE_CLONER_UI=https://your-studio.vercel.app` swaps the hosted address; `VOICE_CLONER_CORS="https://a,https://b"` replaces the whole list. Do not expose it to the internet without your own authentication in front.
+
+**Multi-voice.** `POST /api/multi` renders one text in 2–8 voices side by side (`mode: "simultaneous"`, optional `mix: true` for one track with every voice at once) or a dialogue where each line has its own voice (`mode: "consecutive"`, `lines: [{voice, text}]`, `gap` seconds between lines; WAV/MP3, an SRT with `[Voice]` cues, a transcript and one clip per line). **Advanced controls**: `/api/generate`, `/api/batch` and `/api/multi` take an optional `advanced: {takes, steps, escalate, split_retry}`; `GET /api/status` describes each one (range, preset defaults, help). Field-by-field details are in `docs/CONTRACT.md`.
 
 **Shared or remote use.** Set `VOICE_CLONER_API_KEY` before starting the API and enter the same key in *Settings*; also available: `VOICE_CLONER_MAX_UPLOAD_MB` (default 300) and `VOICE_CLONER_RATE` (write requests per minute per client, default 120). Each browser keeps its own render session. This is a light guard for a trusted network, not a full login system.
 

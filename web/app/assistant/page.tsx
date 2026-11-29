@@ -4,41 +4,35 @@ import { AssistantStatus, ChatEvent, DOCS_URL, get, send, Source, streamSSE } fr
 import { Markdown } from "@/lib/markdown";
 import { ConfirmButton, CopyButton, SmallButton, btn } from "@/components/controls";
 import { cx } from "@/components/ui";
+import { useT } from "@/lib/i18n";
 
 type Msg = { id: string; role: "user" | "assistant"; content: string; sources?: Source[]; mode?: "llm" | "extractive"; model?: string | null; error?: string; stopped?: boolean };
 const KEY = "voice-cloner.assistant.v1", KEEP = 60;
-const STARTERS = [
-  "How do I clone a voice from a short clip?",
-  "Why does my Urdu render sound wrong, and how do I fix it?",
-  "What does the Max quality setting change?",
-  "How do I connect Claude or Codex to this app?",
-];
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 function Banner({ st, err, onReindex, busy }: { st: AssistantStatus | null; err: string | null; onReindex: () => void; busy: boolean }) {
-  if (err) return <p role="status" className="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">Couldn’t check the assistant ({err}). Make sure the API is running, then reload.</p>;
-  if (!st) return <p role="status" className="rounded-xl border border-line bg-panel px-4 py-3 text-sm text-mute">Checking the assistant…</p>;
+  const { t } = useT(); const x = t.assistant;
+  if (err) return <p role="status" className="rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">{x.checkErr(err)}</p>;
+  if (!st) return <p role="status" className="rounded-xl border border-line bg-panel px-4 py-3 text-sm text-mute">{x.checking}</p>;
   const llm = st.backend !== "extractive", live = llm && st.reachable;
   return (
     <div className={cx("flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border px-4 py-3", live ? "border-accent/40 bg-accent-dim/20" : "border-line bg-panel")}>
       <div className="min-w-0 flex-1 basis-72 text-sm">
         <p className="flex items-center gap-2 font-medium">
           <span aria-hidden className={cx("size-2 shrink-0 rounded-full", live ? "bg-accent" : "bg-warn")} />
-          {live ? <>Local model connected <span className="font-normal text-mute">· {st.backend}{st.model ? ` · ${st.model}` : ""}</span></>
-            : llm ? <>{st.backend} is set up but not reachable</>
-            : <>Docs-only mode</>}
+          {live ? <>{x.connected} <bdi className="font-normal text-mute">· {st.backend}{st.model ? ` · ${st.model}` : ""}</bdi></>
+            : llm ? <>{x.notReachable(st.backend)}</>
+            : <>{x.docsOnly}</>}
         </p>
         <p className="mt-1 text-xs leading-relaxed text-mute">
-          {live ? "Answers are written by your own model from the passages it finds in the documentation. Nothing leaves your machine."
-            : llm ? "Answers fall back to quoted documentation until the model is back. "
-            : "Answers are quoted straight from the documentation. No language model is connected. "}
+          {live ? x.liveNote : llm ? x.fallbackNote : x.docsNote}
           {!live && st.hint}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-mute">
-        <span>{st.docs} documents, {st.chunks} passages{st.embeddings ? ", semantic search on" : ""}</span>
-        <button type="button" onClick={onReindex} disabled={busy} className="min-h-11 underline hover:text-text disabled:opacity-50 sm:min-h-8">{busy ? "Reindexing…" : "Reindex docs"}</button>
-        <a href={DOCS_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-accent underline sm:min-h-8">Read the docs</a>
+        <span>{x.counts(st.docs, st.chunks, st.embeddings)}</span>
+        <button type="button" onClick={onReindex} disabled={busy} className="min-h-11 underline hover:text-text disabled:opacity-50 sm:min-h-8">{busy ? x.reindexing : x.reindex}</button>
+        <a href={DOCS_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-accent underline sm:min-h-8">{x.readDocs}</a>
       </div>
     </div>
   );
@@ -49,21 +43,22 @@ function Answer({ m, streaming, onRetry }: { m: Msg; streaming: boolean; onRetry
   const sources = m.sources ?? [];
   const waiting = streaming && !m.content;
   const quote = useRef<HTMLQuoteElement>(null);
+  const { t } = useT(); const x = t.assistant;
   useEffect(() => { if (open !== null) quote.current?.scrollIntoView({ block: "nearest" }); }, [open]);
   return (
-    <article aria-label="Assistant answer" className="max-w-3xl text-[15px]">
-      {waiting && <p className="text-sm text-mute">{sources.length ? "Writing the answer…" : "Searching the documentation…"}</p>}
+    <article aria-label={x.answer} className="max-w-3xl text-[15px]">
+      {waiting && <p className="text-sm text-mute">{sources.length ? x.writing : x.searching}</p>}
       {m.content && <Markdown text={m.content} onCite={n => n >= 1 && n <= sources.length && setOpen(o => (o === n - 1 ? null : n - 1))} />}
-      {m.stopped && <p className="mt-2 text-xs text-mute">Stopped before the end.</p>}
+      {m.stopped && <p className="mt-2 text-xs text-mute">{x.stopped}</p>}
       {m.error && (
         <div className="mt-2 space-y-2">
           <p role="alert" className="rounded-lg border border-bad/40 bg-bad/10 px-3 py-2 text-sm text-bad">{m.error}</p>
-          <SmallButton onClick={onRetry}>Try again</SmallButton>
+          <SmallButton onClick={onRetry}>{t.common.tryAgain}</SmallButton>
         </div>
       )}
       {sources.length > 0 && (
         <div className="mt-4">
-          <p className="mb-2 text-xs text-mute">Sources</p>
+          <p className="mb-2 text-xs text-mute">{x.sources}</p>
           <div className="flex flex-wrap gap-2">
             {sources.map((s, i) => (
               <button key={s.id + i} type="button" aria-expanded={open === i} onClick={() => setOpen(o => (o === i ? null : i))}
@@ -82,8 +77,8 @@ function Answer({ m, streaming, onRetry }: { m: Msg; streaming: boolean; onRetry
       )}
       {!streaming && m.content && (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <CopyButton text={m.content} label="Copy answer" ariaLabel="Copy answer" tone="quiet" className="!px-0" />
-          <span className="text-xs text-mute">{m.mode === "llm" ? `Written by ${m.model ?? "your local model"}` : m.mode === "extractive" ? "Quoted from the docs" : ""}</span>
+          <CopyButton text={m.content} label={x.copyAnswer} ariaLabel={x.copyAnswer} tone="quiet" className="!px-0" />
+          <span className="text-xs text-mute">{m.mode === "llm" ? x.writtenBy(m.model ?? x.yourModel) : m.mode === "extractive" ? x.quoted : ""}</span>
         </div>
       )}
     </article>
@@ -102,6 +97,7 @@ export default function Assistant() {
   const list = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
   const msgsRef = useRef(msgs); msgsRef.current = msgs;
+  const { t } = useT(); const x = t.assistant; const tr = useRef(t); tr.current = t;
 
   const loadStatus = useCallback(() => get<AssistantStatus>("/api/assistant/status").then(s => { setSt(s); setStErr(null); }).catch(e => setStErr(e instanceof Error ? e.message : String(e))), []);
   useEffect(() => { void loadStatus(); }, [loadStatus]);
@@ -132,7 +128,7 @@ export default function Assistant() {
         else if (e.type === "done") { finished = true; patch(id, m => ({ ...m, mode: e.mode, model: e.model })); }
         else if (e.type === "error") { finished = true; patch(id, m => ({ ...m, error: e.message })); }
       }, ctl.signal);
-      if (!finished) patch(id, m => (m.content || m.error ? m : { ...m, error: "The assistant sent no answer. Try asking again." }));
+      if (!finished) patch(id, m => (m.content || m.error ? m : { ...m, error: tr.current.assistant.noAnswer }));
     } catch (e) {
       if (ctl.signal.aborted) patch(id, m => ({ ...m, stopped: true }));
       else patch(id, m => ({ ...m, error: e instanceof Error ? e.message : String(e) }));
@@ -156,20 +152,20 @@ export default function Assistant() {
   return (
     <div className="space-y-4">
       <Banner st={st} err={stErr} onReindex={() => void reindex()} busy={reindexing} />
-      <section aria-label="Chat with the assistant" className="flex h-[calc(100dvh-17rem)] min-h-[26rem] flex-col rounded-xl border border-line bg-panel sm:h-[min(72dvh,46rem)]">
+      <section aria-label={x.chat} className="flex h-[calc(100dvh-17rem)] min-h-[26rem] flex-col rounded-xl border border-line bg-panel sm:h-[min(72dvh,46rem)]">
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2">
-          <h2 className="text-sm font-semibold">Ask about Voice Cloner</h2>
-          {msgs.length > 0 && <ConfirmButton label="Clear chat" confirmLabel="Yes, clear it" onConfirm={() => { ac.current?.abort(); setMsgs([]); }} disabled={streaming} />}
+          <h2 className="text-sm font-semibold">{x.heading}</h2>
+          {msgs.length > 0 && <ConfirmButton label={x.clear} confirmLabel={x.yesClear} onConfirm={() => { ac.current?.abort(); setMsgs([]); }} disabled={streaming} />}
         </div>
-        <div ref={list} role="log" aria-label="Conversation" aria-live="polite" aria-busy={streaming} tabIndex={0}
+        <div ref={list} role="log" aria-label={x.log} aria-live="polite" aria-busy={streaming} tabIndex={0}
           onScroll={e => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}
           className="flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-6">
           {ready && msgs.length === 0 && (
             <div className="max-w-2xl">
-              <p className="text-base font-medium">What do you want to know?</p>
-              <p className="mt-1 text-sm text-mute">Ask about recording a good reference, fixing a weak sentence, exporting, training or connecting an AI assistant. Answers cite the documentation they came from.</p>
+              <p className="text-base font-medium">{x.emptyTitle}</p>
+              <p className="mt-1 text-sm text-mute">{x.emptyHint}</p>
               <ul className="mt-5 grid gap-2 sm:grid-cols-2">
-                {STARTERS.map(q => (
+                {x.starters.map(q => (
                   <li key={q}><button type="button" onClick={() => submit(q)} className="min-h-11 w-full rounded-lg border border-line bg-raise px-3.5 py-2.5 text-start text-sm leading-snug transition hover:border-mute">{q}</button></li>
                 ))}
               </ul>
@@ -177,19 +173,19 @@ export default function Assistant() {
           )}
           {msgs.map((m, i) => m.role === "user" ? (
             <div key={m.id} className="flex justify-end">
-              <p dir="auto" className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-raise px-4 py-2.5 text-[15px] leading-relaxed sm:max-w-[70%]"><span className="sr-only">You: </span>{m.content}</p>
+              <p dir="auto" className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-raise px-4 py-2.5 text-[15px] leading-relaxed sm:max-w-[70%]"><span className="sr-only">{x.you}</span>{m.content}</p>
             </div>
           ) : <Answer key={m.id} m={m} streaming={streaming && i === msgs.length - 1} onRetry={() => retry(m.id)} />)}
         </div>
         <form onSubmit={e => { e.preventDefault(); submit(); }} className="border-t border-line p-3 sm:p-4">
           <div className="flex items-end gap-2">
-            <textarea ref={box} value={input} onChange={e => setInput(e.target.value)} onKeyDown={onKey} dir="auto" rows={1} aria-label="Ask the assistant" aria-describedby="assistant-keys"
-              placeholder="Ask a question…" className="max-h-44 min-h-11 flex-1 resize-none rounded-lg border border-line bg-raise px-3 py-2.5 text-[15px] text-text placeholder:text-mute/60" />
+            <textarea ref={box} value={input} onChange={e => setInput(e.target.value)} onKeyDown={onKey} dir="auto" rows={1} aria-label={x.ask} aria-describedby="assistant-keys"
+              placeholder={x.askPh} className="max-h-44 min-h-11 flex-1 resize-none rounded-lg border border-line bg-raise px-3 py-2.5 text-[15px] text-text placeholder:text-mute/60" />
             {streaming
-              ? <button type="button" onClick={() => ac.current?.abort()} className={btn("danger", "shrink-0")}>Stop</button>
-              : <button type="submit" disabled={!input.trim()} className={btn("accent", "shrink-0")}>Send</button>}
+              ? <button type="button" onClick={() => ac.current?.abort()} className={btn("danger", "shrink-0")}>{x.stop}</button>
+              : <button type="submit" disabled={!input.trim()} className={btn("accent", "shrink-0")}>{x.send}</button>}
           </div>
-          <p id="assistant-keys" className="mt-2 text-xs text-mute">Enter sends, Shift+Enter adds a line. This chat is kept in this browser only.</p>
+          <p id="assistant-keys" className="mt-2 text-xs text-mute">{x.keys}</p>
         </form>
       </section>
     </div>

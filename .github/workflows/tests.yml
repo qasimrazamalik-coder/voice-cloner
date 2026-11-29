@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install ffmpeg (audio decode/export paths)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install test dependencies (heavy ML libraries are stubbed in tests/conftest.py)
         run: pip install pytest numpy pandas scipy fastapi httpx python-multipart uvicorn 'mcp>=2.0'
       - name: Byte-compile
@@ -54,6 +56,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Install ffmpeg (export formats)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Python deps for the stub API
         run: pip install numpy pandas scipy fastapi httpx python-multipart uvicorn pytest
       - name: Web deps + browser

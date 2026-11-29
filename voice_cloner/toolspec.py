@@ -128,7 +128,7 @@ _BLOCKED_HOSTS = {"metadata.google.internal", "metadata", "instance-data", "inst
 def _check_ip(ip_text, host):
     ip = ipaddress.ip_address(ip_text.split("%")[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped: ip = ip.ipv4_mapped
-    if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved or ip in ipaddress.ip_network('100.64.0.0/10') or str(ip) == "100.100.100.200":
+    if not ip.is_loopback and (ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved or ip in ipaddress.ip_network('100.64.0.0/10') or str(ip) == "100.100.100.200"):
         raise ToolError(f"audio_url host {host!r} resolves to a blocked address ({ip}); link-local / metadata addresses are never allowed")
     if (ip.is_loopback or ip.is_private) and not _allow_local_urls():
         raise ToolError(f"audio_url host {host!r} is a local/private address ({ip}). Download the file yourself and pass audio_path, "

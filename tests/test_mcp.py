@@ -393,7 +393,7 @@ def test_local_file_rules(client, env, tmp_path):
 @pytest.mark.parametrize("url,needle", [
     ("file:///etc/passwd", "http:// or https://"), ("ftp://example.com/a.wav", "http:// or https://"), ("data:audio/wav;base64,AAAA", "http:// or https://"),
     ("http://169.254.169.254/latest/meta-data/x.wav", "blocked"), ("http://[fe80::1]/a.wav", "blocked"),
-    ("http://metadata.google.internal/a.wav", "metadata"), ("http://127.0.0.1:1/a.wav", "local/private"), ("http://localhost/a.wav", "local/private"),
+    ("http://metadata.google.internal/a.wav", "metadata"), ("http://127.0.0.1:1/a.wav", "local/private"), ("http://localhost/a.wav", "local/private"), ("http://[::1]/a.wav", "local/private"),
     ("http://10.0.0.5/a.wav", "local/private"), ("http://user:pw@example.com/a.wav", "user name"), ("http:///a.wav", "no host"),
 ])
 def test_ssrf_blocked(client, url, needle):

@@ -23,6 +23,7 @@ Voice Cloner wraps **[OmniVoice](https://github.com/k2-fsa/OmniVoice)**, an open
 | 📦 **Batch** | Paste many scripts separated by `---` (or upload a `.txt`) and get one zip with audio and subtitles for each. Built for a week of reels at once. |
 | ⚡ **Live** | Streaming: audio starts after the first sentence. **Speak into the mic → hear it in the cloned voice**, optionally translated to English. Spoken Urdu stays in Urdu script (Whisper's habit of writing Urdu as Hindi/Devanagari is corrected). |
 | 🧠 **Train** | Fine-tune on **15–60 min** of one speaker: auto-cut and auto-transcribe, **fix transcripts in a table**, LoRA training with a live loss chart, presets plus advanced controls (rank, alpha, dropout, target layers, LR, batch, warm-up, resume). The **best checkpoint is picked automatically** by scoring every checkpoint against the base model. |
+| 🔀 **Models + fallback** | Pick the **speech model** in the UI (or `--model` on the command line), or leave it on **Auto**. If a model can't load, the next one is used. A part the judges mark 🔴 is retried with more takes and diffusion steps, then redone on the other registered models, and the best-scoring result is kept (the report shows which model made each part). Add your own with `VOICE_CLONER_EXTRA_MODELS="My model=org/repo"`. Trained adapters stay on the base model they were trained on. |
 | 🎯 **Accuracy helpers** | Reference-clip quality meter (length, noise, clipping), automatic pick of the clearest 5–10 s with its exact transcript, Urdu numbers → words (`2026` → دو ہزار چھبیس, `45%` → پینتالیس فیصد, lakh/crore), pronunciation dictionary, Arabic-keyboard letter normalisation. |
 | 🧰 **Also** | Voice library, render history, base-vs-trained A/B compare, a one-minute **self-test**, command line, mobile-friendly UI with right-to-left Urdu text boxes. |
 
@@ -55,12 +56,31 @@ Command line, no browser:
 ```bash
 python -m voice_cloner say --voice my_voice --file examples/reel_scripts_urdu.txt --out reel.wav
 python -m voice_cloner say --ref clip.wav --text "Hello from my cloned voice." --lang en --quality Draft
+python -m voice_cloner say --voice my_voice --text "..." --model "Urdu fine-tune"   # pick a model; add --no-fallback to disable retries
 python -m voice_cloner selftest
 ```
 
 Storage defaults to `~/VoiceCloner`. Change it with `--home DIR` or `VOICE_CLONER_HOME`.
 
 ---
+
+## ⚛️ Next.js studio + FastAPI backend
+
+Same engine, a faster and cleaner interface (Studio, Voices, Live, Train, History, Settings). The Gradio app keeps working.
+
+```bash
+pip install -r requirements.txt -r requirements-api.txt
+python -m voice_cloner api            # API on http://127.0.0.1:8000  (docs at /docs)
+
+cd web && cp .env.example .env.local && npm install
+npm run dev                           # studio on http://localhost:3000
+```
+
+The voice, language, **speech model**, adapter and **auto-fix/fallback** choice live in one bar shared by every page and are remembered in the browser. Renders, live streaming and training run as jobs on a single GPU worker and report progress over Server-Sent Events. Streamed audio plays as it arrives.
+
+The API has **no login** and is meant for one person on `127.0.0.1`. CORS only allows `localhost:3000`; set `VOICE_CLONER_CORS="https://your.site"` to change it. Do not expose it to the internet without your own authentication in front.
+
+No GPU? `python tests/dev_stub_server.py` runs the real API on silent stand-in models, to try the interface only.
 
 ## 🎤 Getting the best clone
 
@@ -90,7 +110,9 @@ Training uses OmniVoice's official LoRA recipe (`omnivoice.cli.train`) with sing
 voice_cloner/
   engine.py     models, text normalisation, audio, judging, streaming, training (no UI)
   app.py        Gradio interface — build_app() / launch()
-  __main__.py   command line: app | say | selftest
+  api.py        FastAPI backend (jobs + SSE) used by the Next.js studio
+  __main__.py   command line: app | api | say | selftest
+web/            Next.js (App Router, TypeScript, Tailwind) studio
 notebooks/      Voice_Cloner_Colab.ipynb
 tests/          CPU test suite (heavy ML libraries are stubbed)
 examples/       sample Urdu + English reel scripts
@@ -99,8 +121,9 @@ examples/       sample Urdu + English reel scripts
 ## 🧪 Tests
 
 ```bash
-pip install pytest numpy pandas
+pip install pytest numpy pandas fastapi httpx python-multipart uvicorn
 pytest -q
+cd web && npm ci && npm run typecheck && npm run build   # frontend
 ```
 
 The suite runs the whole pipeline (studio, retake, batch, live streaming, voice library, history, dataset tools) on a CPU using stand-ins for the models. It also checks that every button in the app is wired to a handler that accepts its inputs. CI runs it on Python 3.10–3.12.

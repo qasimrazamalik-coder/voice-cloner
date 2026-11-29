@@ -88,6 +88,10 @@ def build_app():
                 adapter = gr.Dropdown(list_adapters(), value=BASE_ONLY, label="Trained adapter", min_width=200)
                 language = gr.Radio(list(LANG), value="Urdu", label="Language", min_width=200)
             with gr.Row():
+                model = gr.Dropdown([AUTO] + list(MODELS), value=AUTO, label="Speech model", allow_custom_value=True, min_width=260,
+                                    info="Auto = best model for the language. Or pick one, or paste any OmniVoice-compatible Hugging Face id.")
+                fallback = gr.Checkbox(True, label="Auto-fallback: retry weak (🔴) parts with more takes, then on the other models", min_width=260)
+            with gr.Row():
                 with gr.Column(min_width=280):
                     ref = gr.Audio(label="Reference clip (any length — the clearest 5–10 s is picked automatically)",
                                    type="filepath", sources=["upload", "microphone"])
@@ -247,7 +251,7 @@ def build_app():
 
         # ═══════════ wiring ═══════════
         voice_inputs = [voice_choice, ref, ref_text]
-        render_settings = [language, adapter, quality, denoise, speed, pause_scale]
+        render_settings = [language, adapter, quality, denoise, speed, pause_scale, model, fallback]
         refresh_btn.click(refresh_all, None, [voice_choice, adapter, voices_list, cmp_adapter, hist, t_existing, status])
         ref.change(safe(analyze_reference, 1), ref, ref_quality)
         save_btn.click(safe(save_voice_run, 3), [vname, ref, ref_text, language, denoise], [save_msg, voice_choice, voices_list])
@@ -260,8 +264,8 @@ def build_app():
 
         b_btn.click(safe(batch_run, 3), [b_text, b_file] + voice_inputs + render_settings, [b_zip, b_report, hist])
 
-        live_btn.click(safe_gen(live_tts, 1), voice_inputs + [live_text, language, adapter, denoise, live_fast], live_audio)
-        s2s_btn.click(safe_gen(speak_run, 2), [mic] + voice_inputs + [in_lang, out_mode, adapter, denoise, s2s_fast], [s2s_text, s2s_audio])
+        live_btn.click(safe_gen(live_tts, 1), voice_inputs + [live_text, language, adapter, denoise, live_fast, model], live_audio)
+        s2s_btn.click(safe_gen(speak_run, 2), [mic] + voice_inputs + [in_lang, out_mode, adapter, denoise, s2s_fast, model], [s2s_text, s2s_audio])
 
         t_existing.change(open_dataset, t_existing, [t_name, t_table, prep_summary])
         prep_btn.click(safe_gen(prep_run, 3), [t_name, t_lang, t_files, t_denoise, t_min, t_max], [prep_log, prep_summary, t_table]) \

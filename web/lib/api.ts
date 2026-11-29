@@ -91,3 +91,77 @@ export function listen(jobId: string, onEvent: (e: JobEvent) => void): () => voi
 export type ClipFlags = { total: number; flagged: number; clips: { id: string; dur: number; text: string; flags: string[]; reasons: string[] }[] };
 export type Estimate = { data_minutes: number; clips: number; warnings: string[]; sec_per_step: number | null; eta_minutes: number | null; eta_note: string };
 export type AdapterInfo = { name: string; base_model: string; exported: string | null; size_mb: number; training: Record<string, unknown> | null };
+
+export const DOCS_URL = "https://github.com/qasimrazamalik-coder/voice-cloner/tree/main/docs";
+
+/** POST a JSON body and read a Server-Sent Events reply (fetch, not EventSource, because EventSource can't POST). Each `data:` line is parsed as JSON. */
+export async function streamSSE<E>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
+  const r = await fetch(API + path, { method: "POST", signal, headers: headers({ "Content-Type": "application/json", Accept: "text/event-stream" }), body: JSON.stringify(body) });
+  if (!r.ok) {
+    let msg = `${r.status} ${r.statusText}`;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j); } catch { /* keep status text */ }
+    throw new Error(msg);
+  }
+  if (!r.body) throw new Error("The API sent no stream.");
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  const flush = (block: string) => {
+    const data = block.split("\n").filter(l => l.startsWith("data:")).map(l => l.slice(5).replace(/^ /, "")).join("\n");
+    if (!data) return;
+    try { onEvent(JSON.parse(data) as E); } catch { /* ignore a malformed line */ }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) { flush(buf.slice(0, i)); buf = buf.slice(i + 2); }
+  }
+  if (buf.trim()) flush(buf);
+}
+
+// ---- Assistant ----
+export type AssistantStatus = {
+  backend: "ollama" | "openai" | "extractive"; model: string | null; url: string | null; reachable: boolean;
+  docs: number; chunks: number; embeddings: boolean; hint: string | null;
+};
+export type Source = { id: string; title: string; source: string; heading: string; text: string; score: number };
+export type ChatEvent =
+  | { type: "sources"; sources: Source[] }
+  | { type: "token"; text: string }
+  | { type: "done"; mode: "llm" | "extractive"; model?: string | null }
+  | { type: "error"; message: string };
+
+// ---- Captures and transcription ----
+export type CaptureSource = "upload" | "mic" | "dictation";
+export type Capture = { id: string; created: number | string; duration: number; text: string; language: string; source: CaptureSource; title: string; favorite: boolean };
+export type TranscribeResult = { id?: string; text: string; segments: { start: number; end: number; text: string }[]; language: string; duration: number };
+export type TranscribeLanguage = "Auto" | "Urdu" | "English";
+
+// ---- Export and effects ----
+export type ExportFormat = { id: string; label: string; ext: string; mime: string; lossy: boolean };
+export type EffectParam = { min: number; max: number; default: number; label: string };
+export type EffectSchema = Record<string, Record<string, EffectParam>>;
+export type ChainStep = { type: string; params: Record<string, number> };
+export type EffectPreset = { name: string; builtin: boolean; chain: ChainStep[] };
+export type ExportMeta = { formats: ExportFormat[]; sample_rates: number[]; presets: EffectPreset[]; effects: EffectSchema };
+export type ExportOptions = { format: string; sampleRate: string; normalize: boolean; preset: string; chain?: ChainStep[]; preview?: boolean };
+export type BundleOptions = { formats: string[]; stems: boolean; srt: boolean };
+export type EffectsApplyResult = { stamp: string; files: Record<string, string> };
+
+export function exportPath(stamp: string, o: ExportOptions): string {
+  const q = new URLSearchParams({ format: o.format });
+  if (o.sampleRate) q.set("sample_rate", o.sampleRate);
+  q.set("normalize", String(o.normalize));
+  if (o.chain?.length) q.set("effects", JSON.stringify(o.chain));
+  else if (o.preset) q.set("preset", o.preset);
+  if (o.preview) q.set("preview", "true");
+  return `/api/history/${encodeURIComponent(stamp)}/export?${q}`;
+}
+export function bundlePath(stamp: string, o: BundleOptions): string {
+  const q = new URLSearchParams({ formats: o.formats.join(",") || "wav", stems: String(o.stems), srt: String(o.srt) });
+  return `/api/history/${encodeURIComponent(stamp)}/bundle?${q}`;
+}
+
+// ---- Agent voice bindings ----
+export type Bindings = { bindings: Record<string, string> };

@@ -25,7 +25,8 @@ dependencies = [
 
 [project.optional-dependencies]
 api = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
-test = ["pytest>=8", "numpy", "pandas", "fastapi>=0.110", "httpx", "python-multipart"]
+mcp = ["mcp>=2.0"]
+test = ["pytest>=8", "numpy", "pandas", "scipy", "fastapi>=0.110", "httpx", "python-multipart", "uvicorn", "mcp>=2.0"]
 
 [project.scripts]
 voice-cloner = "voice_cloner.__main__:main"
@@ -36,6 +37,9 @@ Issues = "https://github.com/qasimrazamalik-coder/voice-cloner/issues"
 
 [tool.setuptools]
 packages = ["voice_cloner"]
+
+[tool.setuptools.package-data]
+voice_cloner = ["knowledge/*.md"]
 
 [tool.setuptools.dynamic]
 version = { attr = "voice_cloner.__version__" }

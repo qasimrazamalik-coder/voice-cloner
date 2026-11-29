@@ -25,6 +25,10 @@ Voice Cloner wraps **[OmniVoice](https://github.com/k2-fsa/OmniVoice)**, an open
 | 🧠 **Train** | Fine-tune on **15–60 min** of one speaker: auto-cut and auto-transcribe, **fix transcripts in a table**, LoRA training with a live loss chart, presets plus advanced controls (rank, alpha, dropout, target layers, LR, batch, warm-up, resume). The **best checkpoint is picked automatically** by scoring every checkpoint against the base model. |
 | 🔀 **Models + fallback** | Pick the **speech model** in the UI (or `--model` on the command line), or leave it on **Auto**. If a model can't load, the next one is used. A part the judges mark 🔴 is retried with more takes and diffusion steps, then redone on the other registered models, and the best-scoring result is kept (the report shows which model made each part). Add your own with `VOICE_CLONER_EXTRA_MODELS="My model=org/repo"`. Trained adapters stay on the base model they were trained on. |
 | 🎯 **Accuracy helpers** | Reference-clip quality meter (length, noise, clipping), automatic pick of the clearest 5–10 s with its exact transcript, Urdu numbers → words (`2026` → دو ہزار چھبیس, `45%` → پینتالیس فیصد, lakh/crore), pronunciation dictionary, Arabic-keyboard letter normalisation. |
+| 💬 **Assistant** | A **local, offline-capable chatbot** that answers questions about the app and every step of cloning, from the bundled guides (RAG: heading-aware chunks, BM25 for Urdu script, Roman Urdu and English, optional embeddings). It uses Ollama, LM Studio or llama.cpp when one is running, and falls back to quoting the docs when none is. Answers stream and cite their sources. |
+| 🔌 **MCP server** | `python -m voice_cloner mcp` exposes 16 tools (clone a voice, speak, transcribe, effects, export, history, captures, docs search) to any MCP client over stdio or HTTP. See [docs/MCP.md](docs/MCP.md) for copy-paste configs. `python -m voice_cloner agent` drives the same tools from a local Ollama model (source checkout only). |
+| 📥 **Export** | WAV, MP3, FLAC, OGG, Opus or M4A at a chosen sample rate, optional loudness normalisation and **effects presets** (Robotic, Radio, Echo Chamber, Deep Voice, Warm Narrator, Podcast Clean, plus your own). A **bundle zip** holds several formats, one file per sentence and SRT. |
+| 🎙️ **Captures + dictation** | Record or upload audio, transcribe it with Whisper, keep it in a library, promote a capture to a voice, or send its text to Studio. Voice profiles export and import as a zip. |
 | 🧰 **Also** | Voice library, render history, base-vs-trained A/B compare, a one-minute **self-test**, command line, mobile-friendly UI with right-to-left Urdu text boxes. |
 
 ---
@@ -41,7 +45,7 @@ Everything you create is saved to `MyDrive/VoiceCloner/` (voices, adapters, data
 
 ## 💻 Run on your own computer
 
-Needs an NVIDIA GPU (about 8 GB VRAM or more recommended) and Python 3.10+.
+Needs an NVIDIA GPU (about 8 GB VRAM or more recommended), Python 3.10+ and `ffmpeg` on your PATH (every export format except WAV uses it).
 
 ```bash
 git clone https://github.com/qasimrazamalik-coder/voice-cloner
@@ -139,6 +143,11 @@ The suite runs the whole pipeline (studio, retake, batch, live streaming, voice 
 - Urdu quality depends on OmniVoice's Urdu data. Rare words may need a pronunciation rule.
 - Free Colab sessions time out. Your Drive files stay; just run the cells again.
 - Full-model fine-tuning isn't exposed (LoRA up to rank 128 is).
+- The new Assistant, MCP server, export formats, effects and captures were tested against stand-ins for the models and a stub transcriber, not against real OmniVoice/Whisper, a real Ollama/LM Studio, or a real microphone recording. Treat them as new.
+- The MCP client configs in `docs/MCP.md` follow each vendor's published format; Windsurf, Open WebUI, Ollama and Meta are marked unverified there. ChatGPT cannot connect to a static-token server. Only a Python MCP client was run against it.
+- Without `VOICE_CLONER_API_KEY` the API refuses requests whose Host is a hostname (other than localhost) and cross-origin writes. Behind a tunnel or reverse proxy, set an API key or list the name in `VOICE_CLONER_ALLOWED_HOSTS`. With a key, it travels in the URL for audio and event streams, so it can appear in access logs.
+- MCP `audio_url` downloads from public hosts only, but a prompt-injected model could still use the URL to send data out; set `VOICE_CLONER_MCP_AUDIO_ROOTS` to restrict local files. The `agent` command asks for no confirmation before tool calls.
+- Not borrowed from Voicebox: multiple TTS engines, a multi-track stories editor, personalities, global-hotkey dictation, and the desktop app.
 
 ## 🛡️ Responsible use
 

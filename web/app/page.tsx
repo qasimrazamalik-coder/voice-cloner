@@ -1,7 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { asset, RenderResult, send } from "@/lib/api";
-import { useDraft } from "@/lib/draft";
+import { takeHandoff, useDraft } from "@/lib/draft";
+import EffectsPanel from "@/components/EffectsPanel";
+import ExportMenu from "@/components/ExportMenu";
+import MicButton from "@/components/MicButton";
 import Waveform from "@/components/Waveform";
 import { renderBody, useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
@@ -22,6 +25,10 @@ export default function Studio() {
   const busy = job.running || retake.running || zip.running;
   const urdu = s.language === "Urdu";
   const draft = useDraft(text, setText);
+  const scriptBox = useRef<HTMLTextAreaElement>(null);
+  const [fx, setFx] = useState(false);
+  // Text sent from Captures arrives through the saved draft; fill the script with it once.
+  useEffect(() => { if (takeHandoff()) { try { const d = JSON.parse(localStorage.getItem("voice-cloner.draft.v1") ?? "null"); if (d?.text) setText(d.text); } catch { /* ignore */ } } }, []);
   const ready = !!status && !!s.voice && text.trim().length > 0;
 
   const render = () => {
@@ -39,9 +46,10 @@ export default function Studio() {
       <VoiceBar />
       <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
         <Card title="Script" hint={batch ? "Separate scripts with a line containing only ---. One zip comes back." : "Blank line = new paragraph. Sentences are rendered, judged and retried individually."}>
-          <textarea value={text} onChange={e => setText(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={10} aria-label="Script"
+          <textarea ref={scriptBox} value={text} onChange={e => setText(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={10} aria-label="Script"
             placeholder={urdu ? "یہاں اپنا اسکرپٹ لکھیں…" : "Write your script here…"}
             className={cx("w-full resize-y rounded-lg border border-line bg-raise p-3 text-text placeholder:text-mute/60", urdu && "urdu")} />
+          <MicButton className="mt-3" target={scriptBox} value={text} onChange={setText} language={s.language} label="Dictate" />
           <div className="mt-4 flex flex-wrap items-center gap-4">
             <Button onClick={render} disabled={!ready || busy}>{busy ? "Rendering…" : batch ? "Render batch" : "Render"}</Button>
             <Toggle checked={batch} onChange={setBatch} label="Batch (many scripts → zip)" />
@@ -91,6 +99,13 @@ export default function Studio() {
           <div className="mt-3 flex flex-wrap gap-4 text-sm">
             {Object.entries(result.files).map(([k, u]) => <a key={k} href={asset(u)} className="text-accent underline" download>{k.toUpperCase()}</a>)}
           </div>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <ExportMenu stamp={result.stamp} hasSrt={!!result.files.srt} />
+          </div>
+          <details onToggle={e => setFx(e.currentTarget.open)} className="mt-4 rounded-lg border border-line">
+            <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium sm:min-h-10">Effects</summary>
+            <div className="border-t border-line p-3 sm:p-4">{fx && <EffectsPanel key={result.stamp} stamp={result.stamp} />}</div>
+          </details>
           <ul className="mt-5 divide-y divide-line rounded-lg border border-line">
             {result.parts.map(p => (
               <li key={p.index}>

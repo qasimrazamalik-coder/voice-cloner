@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const PAGES = ["/", "/voices", "/live", "/compare", "/train", "/history", "/settings"];
+const PAGES = ["/", "/voices", "/captures", "/live", "/compare", "/train", "/history", "/assistant", "/settings"];
 
 for (const path of PAGES) {
   test(`375px: ${path} has no horizontal scroll and touch-sized controls`, async ({ page }) => {

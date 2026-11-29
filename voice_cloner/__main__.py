@@ -6,6 +6,8 @@
     python -m voice_cloner say   --ref clip.wav --file script.txt --quality Draft
     python -m voice_cloner say   --voice NAME --text "..." --model "Urdu fine-tune" [--no-fallback]
     python -m voice_cloner selftest
+    python -m voice_cloner mcp   [--transport stdio|http] [--host 127.0.0.1] [--port 8765] [--api URL]   (MCP server for Claude, Codex, Cursor, ...)
+    python -m voice_cloner agent [--model NAME] [--ollama URL | --openai-url URL] [--api URL] "request"  (drive it with a local LLM)
 """
 import argparse, json, os, shutil, sys
 
@@ -65,7 +67,34 @@ def main(argv=None):
     ev.add_argument("--compare", nargs=2, metavar=("RUN_A", "RUN_B"), help="compare two saved runs instead of rendering")
 
     sub.add_parser("selftest", help="check GPU, models and accuracy end to end")
+
+    m = sub.add_parser("mcp", help="MCP server so any LLM client can clone voices and speak (talks to the running API; needs no GPU)")
+    m.add_argument("--transport", choices=["stdio", "http"], default="stdio", help="stdio for desktop/CLI clients (default); http for remote/URL clients")
+    m.add_argument("--host", default="127.0.0.1", help="HTTP bind address; anything but loopback requires VOICE_CLONER_MCP_TOKEN")
+    m.add_argument("--port", type=int, default=8765)
+    m.add_argument("--api", default=None, help="Voice Cloner API URL (default $VOICE_CLONER_API or http://127.0.0.1:8000)")
+    m.add_argument("--allowed-host", action="append", default=[], metavar="HOST", help="extra Host header to accept over HTTP, e.g. your tunnel's domain (repeatable)")
+
+    g = sub.add_parser("agent", help="let a local LLM (Ollama / OpenAI-compatible) drive Voice Cloner with tool calls")
+    g.add_argument("request", nargs="+", help="what you want done, in plain words")
+    g.add_argument("--model", default=None, help="model name (must support tool calling; default $VOICE_CLONER_AGENT_MODEL or qwen2.5:7b)")
+    g.add_argument("--ollama", default="http://127.0.0.1:11434", help="Ollama base URL")
+    g.add_argument("--openai-url", default=None, help="use an OpenAI-compatible server instead, e.g. http://127.0.0.1:1234/v1")
+    g.add_argument("--api", default=None, help="Voice Cloner API URL")
+    g.add_argument("--max-steps", type=int, default=12)
     args = p.parse_args(argv)
+
+    # These two are pure HTTP clients of the running API: never import the engine (torch) for them.
+    if args.cmd == "mcp":
+        from .mcp_server import serve
+        return serve(args.transport, args.host, args.port, args.api, allowed_hosts=args.allowed_host)
+    if args.cmd == "agent":
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "ollama_agent.py")
+        if not os.path.exists(path): raise SystemExit("scripts/ollama_agent.py not found — run the agent from a source checkout of voice-cloner")
+        spec = importlib.util.spec_from_file_location("ollama_agent", path); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        args.model = args.model or mod.DEFAULT_MODEL
+        raise SystemExit(mod.main(args=args))
 
     from . import engine
     engine.configure(args.home, args.work_dir)

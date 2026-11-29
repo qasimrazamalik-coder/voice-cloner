@@ -1,7 +1,30 @@
 "use client";
 import { useEffect, useState } from "react";
 import { asset, get, HistoryItem } from "@/lib/api";
+import EffectsPanel from "@/components/EffectsPanel";
+import ExportMenu from "@/components/ExportMenu";
 import { Card, ErrorBox } from "@/components/ui";
+
+function Entry({ h }: { h: HistoryItem }) {
+  const [fx, setFx] = useState(false);
+  return (
+    <Card>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 dir="auto" className="urdu text-base">{h.title || h.stamp}</h3>
+        <span className="text-xs text-mute">{h.stamp} · {h.language} · {h.duration ? `${h.duration.toFixed(1)}s` : ""} · {h.voice}{h.adapter && !h.adapter.startsWith("(") ? ` · ${h.adapter}` : ""}</span>
+      </div>
+      {h.files.wav && <audio controls preload="none" className="mt-3 w-full" src={asset(h.files.wav)} />}
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        {Object.entries(h.files).map(([k, u]) => <a key={k} href={asset(u)} download className="text-accent underline">{k.toUpperCase()}</a>)}
+        <ExportMenu stamp={h.stamp} hasSrt={!!h.files.srt} />
+      </div>
+      <details onToggle={e => setFx(e.currentTarget.open)} className="mt-3 rounded-lg border border-line">
+        <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium sm:min-h-10">Effects</summary>
+        <div className="border-t border-line p-3 sm:p-4">{fx && <EffectsPanel stamp={h.stamp} />}</div>
+      </details>
+    </Card>
+  );
+}
 
 export default function History() {
   const [items, setItems] = useState<HistoryItem[] | null>(null);
@@ -10,17 +33,9 @@ export default function History() {
   return (
     <>
       <ErrorBox message={err} />
+      {!items && !err && <p role="status" className="text-sm text-mute">Loading history…</p>}
       {items?.length === 0 && <Card><p className="text-sm text-mute">Nothing rendered yet. Your finished audio will appear here.</p></Card>}
-      {items?.map(h => (
-        <Card key={h.stamp}>
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 dir="auto" className="urdu text-base">{h.title || h.stamp}</h3>
-            <span className="text-xs text-mute">{h.stamp} · {h.language} · {h.duration ? `${h.duration.toFixed(1)}s` : ""} · {h.voice}{h.adapter && !h.adapter.startsWith("(") ? ` · ${h.adapter}` : ""}</span>
-          </div>
-          {h.files.wav && <audio controls preload="none" className="mt-3 w-full" src={asset(h.files.wav)} />}
-          <div className="mt-2 flex gap-4 text-sm">{Object.entries(h.files).map(([k, u]) => <a key={k} href={asset(u)} download className="text-accent underline">{k.toUpperCase()}</a>)}</div>
-        </Card>
-      ))}
+      {items?.map(h => <Entry key={h.stamp} h={h} />)}
     </>
   );
 }

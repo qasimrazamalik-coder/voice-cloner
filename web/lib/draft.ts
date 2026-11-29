@@ -27,3 +27,18 @@ export function useDraft(text: string, setText: (t: string) => void) {
   const discard = useCallback(() => { try { localStorage.removeItem(KEY); } catch { /* ignore */ } setSaved(null); }, []);
   return { saved, restore, discard, canRestore: !!saved && saved.text !== text };
 }
+
+const HANDOFF = "voice-cloner.draft.handoff";
+/** Puts text into the Studio script draft from another page. Adds to an existing draft instead of replacing it, and flags Studio to load it on arrival. */
+export function sendToStudio(text: string) {
+  try {
+    const prev = JSON.parse(localStorage.getItem(KEY) ?? "null") as Draft | null;
+    const joined = prev?.text?.trim() ? `${prev.text.trimEnd()}\n\n${text.trim()}` : text.trim();
+    localStorage.setItem(KEY, JSON.stringify({ text: joined, savedAt: Date.now() }));
+    sessionStorage.setItem(HANDOFF, "1");
+  } catch { /* private mode */ }
+}
+/** True once after sendToStudio, so Studio fills its script on arrival. */
+export function takeHandoff(): boolean {
+  try { const v = sessionStorage.getItem(HANDOFF); sessionStorage.removeItem(HANDOFF); return v === "1"; } catch { return false; }
+}

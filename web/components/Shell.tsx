@@ -6,7 +6,7 @@ import { useApp } from "@/lib/store";
 import { cx } from "./ui";
 
 const NAV = [
-  ["/", "Studio"], ["/voices", "Voices"], ["/live", "Live"], ["/compare", "Compare"], ["/train", "Train"], ["/history", "History"], ["/settings", "Settings"],
+  ["/", "Studio"], ["/voices", "Voices"], ["/captures", "Captures"], ["/live", "Live"], ["/compare", "Compare"], ["/train", "Train"], ["/history", "History"], ["/assistant", "Assistant"], ["/settings", "Settings"],
 ] as const;
 
 export default function Shell({ children }: { children: ReactNode }) {

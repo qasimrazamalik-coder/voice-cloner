@@ -15,6 +15,11 @@ if os.environ.get("STUB_JUDGE"):
         engine.HEARD[id(wav)] = (wav, spoken.replace("جملہ", "چملہ") if err > 0.3 else spoken)
         return engine.take_score(sim, err), sim, err
     engine.judge = _judge
+# Whisper isn't available on the stub: pretend every recording says the same thing, so Captures / dictation can be tried in the UI.
+def _transcribe_segments(wav, sr, lang=None, task="transcribe", vad=True):
+    dur = max(len(wav) / float(sr), 0.5)
+    return [(0.0, dur, "یہ ایک آزمائشی ٹرانسکرپٹ ہے" if lang == "ur" else "This is a stub transcript.", -0.2, 0.01)], lang or "en"
+engine.transcribe_segments = _transcribe_segments
 import uvicorn
 from voice_cloner.api import app
 uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 8000, log_level="warning")

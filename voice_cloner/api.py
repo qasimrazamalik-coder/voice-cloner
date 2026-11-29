@@ -8,7 +8,8 @@ browser reads over Server-Sent Events: ``POST`` an action → get ``{"job_id"}``
 
 This is a single-user, local tool: there is no login, so keep it on 127.0.0.1 unless you put your own auth in front.
 """
-import base64, contextvars, hmac, json, os, re, shutil, tempfile, threading, time, uuid
+import base64, ipaddress, contextvars, hmac, json, os, re, shutil, tempfile, threading, time, types, uuid
+from urllib.parse import urlsplit
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from . import engine as E
+from . import rag, routes_audio, routes_captures
 
 # ═════════════ jobs: one at a time, events streamed to the browser ═════════════
 JOBS = {}
@@ -155,18 +157,34 @@ def stored_job(job_id):
 
 
 # ═════════════ helpers ═════════════
-SAFE_ID = re.compile(r"^[\w\-]{1,80}$")
+SAFE_ID = re.compile(r"[\w\-]{1,80}")
 
 
 def safe_id(value, what="name"):
-    if not value or not SAFE_ID.match(value): raise HTTPException(400, f"Invalid {what}")
+    if not value or not SAFE_ID.fullmatch(value): raise HTTPException(400, f"Invalid {what}")
     return value
+
+
+def upload_limit():
+    try: return int(float(os.environ.get("VOICE_CLONER_MAX_UPLOAD_MB", "300")) * 1024 * 1024)
+    except ValueError: return 300 * 1024 * 1024
 
 
 def save_upload(upload: UploadFile, folder):
     ext = os.path.splitext(upload.filename or "")[1].lower()[:8] or ".bin"
     path = os.path.join(folder, uuid.uuid4().hex[:8] + ext)
-    with open(path, "wb") as fh: shutil.copyfileobj(upload.file, fh)
+    limit, n = upload_limit(), 0
+    with open(path, "wb") as fh:
+        while True:
+            chunk = upload.file.read(1 << 20)
+            if not chunk: break
+            n += len(chunk)
+            if n > limit:
+                fh.close()
+                try: os.remove(path)
+                except OSError: pass
+                raise HTTPException(413, f"Upload too large (limit {limit // 2**20} MB)")
+            fh.write(chunk)
     return path
 
 
@@ -296,17 +314,36 @@ def create_app():
     max_upload = int(float(os.environ.get("VOICE_CLONER_MAX_UPLOAD_MB", "300")) * 1024 * 1024)
     rate = int(os.environ.get("VOICE_CLONER_RATE", "120"))            # write requests per minute per client
     hits = defaultdict(deque)
+    extra_hosts = {h.strip().lower() for h in os.environ.get("VOICE_CLONER_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+    def host_ok(host):
+        if host in ("localhost", "testserver") or host.endswith(".localhost") or host in extra_hosts: return True
+        try: ipaddress.ip_address(host); return True          # a rebinding attack needs a hostname, never an IP literal
+        except ValueError: return False
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
         if request.method != "OPTIONS" and path.startswith("/api/") and path != "/api/health":
+            if not api_key:
+                # No key: the only defences against a web page poking the local API are the Host and Origin checks.
+                host = (request.headers.get("host") or "").rsplit("@", 1)[-1]
+                host = (host[1:].split("]")[0] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host).lower()
+                if not host_ok(host):
+                    return JSONResponse({"detail": f"Host {host!r} is not allowed. Use localhost / an IP address, set VOICE_CLONER_API_KEY, "
+                                                   "or list the name in VOICE_CLONER_ALLOWED_HOSTS."}, status_code=403)
+                origin = request.headers.get("origin")
+                if origin and request.method not in ("GET", "HEAD") and origin not in origins \
+                        and urlsplit(origin).netloc.lower() != (request.headers.get("host") or "").lower():
+                    return JSONResponse({"detail": "Cross-origin request refused. Add the site to VOICE_CLONER_CORS to allow it."}, status_code=403)
             if api_key:
                 given = request.headers.get("x-api-key") or request.query_params.get("key") or ""
                 if not hmac.compare_digest(given.encode(), api_key.encode()):
                     return JSONResponse({"detail": "API key missing or wrong"}, status_code=401)
             if request.method in ("POST", "PUT", "DELETE"):
-                if int(request.headers.get("content-length") or 0) > max_upload:
+                try: declared = int(request.headers.get("content-length") or 0)
+                except ValueError: return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
+                if declared > max_upload:
                     return JSONResponse({"detail": f"Upload too large (limit {max_upload // 2**20} MB)"}, status_code=413)
                 q, now = hits[request.client.host if request.client else "?"], time.time()
                 while q and now - q[0] > 60: q.popleft()
@@ -314,7 +351,7 @@ def create_app():
                     return JSONResponse({"detail": "Too many requests — slow down"}, status_code=429, headers={"Retry-After": "10"})
                 q.append(now)
         sid = request.headers.get("x-session") or request.query_params.get("session") or "default"
-        CURRENT_SID.set(sid if SAFE_ID.match(sid) else "default")
+        CURRENT_SID.set(sid if SAFE_ID.fullmatch(sid) else "default")
         return await call_next(request)
 
     # CORS goes on last so it is the outermost layer: even a 401/429 reaches the browser as a readable error.
@@ -655,6 +692,26 @@ def create_app():
         safe_id(name, "voice"); safe_id(cid, "candidate")
         try: return {"message": EV.apply_candidate(name, cid)}
         except ValueError as e: raise HTTPException(400, str(e))
+
+    # ---------- v2 modules: assistant (RAG), export + effects, captures + profiles + agent speak ----------
+    # Registered BEFORE the history routes below, because /api/history/{stamp}/export must win over /api/history/{stamp}/{ext}.
+    ctx = types.SimpleNamespace(E=E, submit=submit, progress_cb=progress_cb, tmp_folder=tmp_folder, save_upload=save_upload, safe_id=safe_id,
+                                sessions=lambda: SESSIONS, current_sid=CURRENT_SID.get, JobCancelled=JobCancelled,
+                                history_path=lambda stamp, ext: f"{E.HISTORY}/{stamp}.{ext}")
+    for mod in (rag, routes_audio, routes_captures): mod.register(app, ctx)
+
+    @app.get("/api/tools")
+    def llm_tools():
+        """Function-calling manifest (OpenAI shape) for any LLM — the same tools the MCP server offers."""
+        from . import toolspec
+        return {"tools": toolspec.TOOLS}
+
+    @app.post("/api/models/unload")
+    def unload_models():
+        """Free GPU/CPU memory without deleting downloads; the next job reloads what it needs."""
+        def run(job):
+            E.free_models(); return {"message": "Models unloaded — the next job loads them again."}
+        return {"job_id": submit("unload", run).id}
 
     # ---------- history + downloads ----------
     @app.get("/api/history")

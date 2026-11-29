@@ -26,6 +26,7 @@ class _NoGrad:
     def __exit__(self, *a): return False
 torch.cuda = _Cuda()
 torch.float16, torch.float32 = "float16", "float32"
+torch.Tensor = type("Tensor", (), {})      # scipy checks for torch.Tensor on import
 torch.is_tensor = lambda x: False
 torch.dot = lambda a, b: float(np.dot(a, b))
 torch.no_grad = _NoGrad

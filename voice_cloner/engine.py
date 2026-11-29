@@ -594,6 +594,7 @@ def render():
     mp3_path = write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
     json.dump({"title": S["title"], "language": S["lang"], "adapter": S["adapter"], "voice": S["voice_name"],
                "duration": round(len(audio) / SR, 1), "sentences": [c["text"] for c in S["chunks"]],
+               "spans": [[round(float(a), 3), round(float(b), 3)] for a, b in spans],   # lets the export bundle cut per-sentence stems later
                "models": sorted({c.get("model", MODEL_ID) for c in S["chunks"]})},
               open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
     return wav_path, [p for p in (mp3_path, srt_path) if p]

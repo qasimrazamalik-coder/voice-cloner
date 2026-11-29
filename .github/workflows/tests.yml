@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install test dependencies (heavy ML libraries are stubbed in tests/conftest.py)
-        run: pip install pytest numpy pandas fastapi httpx python-multipart uvicorn
+        run: pip install pytest numpy pandas scipy fastapi httpx python-multipart uvicorn 'mcp>=2.0'
       - name: Byte-compile
         run: python -m compileall -q voice_cloner
       - name: Run tests
@@ -55,7 +55,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Python deps for the stub API
-        run: pip install numpy pandas fastapi httpx python-multipart uvicorn pytest
+        run: pip install numpy pandas scipy fastapi httpx python-multipart uvicorn pytest
       - name: Web deps + browser
         working-directory: web
         run: |

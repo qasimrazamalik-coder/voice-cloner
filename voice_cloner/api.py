@@ -8,12 +8,13 @@ browser reads over Server-Sent Events: ``POST`` an action → get ``{"job_id"}``
 
 This is a single-user, local tool: there is no login, so keep it on 127.0.0.1 unless you put your own auth in front.
 """
-import base64, json, os, re, shutil, tempfile, threading, time, uuid
+import base64, contextvars, hmac, json, os, re, shutil, tempfile, threading, time, uuid
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -24,13 +25,25 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vc-gpu")
 MAX_JOBS = 50
+FINAL = ("done", "error", "cancelled")
+
+# Studio state (E.S) is one global dict inside the engine. Each browser keeps its own copy here and the worker swaps it in
+# around every job, so two tabs (or two people) never overwrite each other's retake session.
+SESSIONS = {}
+MAX_SESSIONS = 20
+CURRENT_SID = contextvars.ContextVar("vc_sid", default="default")
+
+
+class JobCancelled(Exception):
+    pass
 
 
 class Job:
-    def __init__(self, kind):
-        self.id, self.kind, self.status = uuid.uuid4().hex[:12], kind, "queued"
+    def __init__(self, kind, sid="default"):
+        self.id, self.kind, self.status, self.sid = uuid.uuid4().hex[:12], kind, "queued", sid
         self.events, self.cond, self.created = [], threading.Condition(), time.time()
-        self.result = None
+        self.result, self.error, self.started, self.finished = None, None, None, None
+        self.cancelled, self.future = False, None
 
     def emit(self, type_, **data):
         with self.cond:
@@ -38,38 +51,107 @@ class Job:
 
     def finish(self, status, **data):
         with self.cond:
-            self.status = status; self.events.append({"type": "done" if status == "done" else "error", **data}); self.cond.notify_all()
+            self.status, self.finished = status, time.time()
+            self.events.append({"type": "done" if status == "done" else "error", **data}); self.cond.notify_all()
+
+    def check(self):
+        if self.cancelled: raise JobCancelled()
+
+
+def jobs_dir():
+    d = os.path.join(E.HOME, "jobs"); os.makedirs(d, exist_ok=True); return d
+
+
+def persist(job):
+    """Final state goes to disk so a page refresh or an API restart can still find the result."""
+    try:
+        rec = {"id": job.id, "kind": job.kind, "status": job.status, "result": job.result, "message": job.error,
+               "created": job.created, "started": job.started, "finished": job.finished}
+        json.dump(rec, open(os.path.join(jobs_dir(), job.id + ".json"), "w", encoding="utf-8"), ensure_ascii=False, default=str)
+        keep = sorted(os.listdir(jobs_dir()))[:-200]
+        for f in keep: os.remove(os.path.join(jobs_dir(), f))
+    except OSError as e:
+        print("⚠️ could not save job state:", e)
+
+
+def log_job(job):
+    """One JSON line per finished job → /api/metrics. Gives you the data to tune quality, speed and fallbacks."""
+    try:
+        rec = {"ts": round(time.time()), "kind": job.kind, "status": job.status,
+               "seconds": round((job.finished or time.time()) - (job.started or job.created), 2)}
+        parts = (job.result or {}).get("parts") if isinstance(job.result, dict) else None
+        if parts:
+            rec["parts"] = len(parts); rec["badges"] = [p["badge"] for p in parts]; rec["models"] = [p["model"] for p in parts]
+        d = os.path.join(E.HOME, "logs"); os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "jobs.jsonl"), "a", encoding="utf-8") as fh: fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print("⚠️ could not write job log:", e)
+
+
+def active_before(job):
+    return sum(1 for j in JOBS.values() if j.created < job.created and j.status in ("queued", "running"))
 
 
 def submit(kind, fn):
     """Queue ``fn(job)``; its return value becomes the job result. Exceptions become an ``error`` event."""
-    job = Job(kind)
+    job = Job(kind, CURRENT_SID.get())
     with JOBS_LOCK:
         JOBS[job.id] = job
         for old in sorted(JOBS.values(), key=lambda j: j.created)[:-MAX_JOBS]:
-            if old.status in ("done", "error"): JOBS.pop(old.id, None)
+            if old.status in FINAL: JOBS.pop(old.id, None)
 
     def run():
-        job.status = "running"
+        if job.cancelled:
+            return
+        job.status, job.started = "running", time.time()
+        E.S.clear(); E.S.update(SESSIONS.get(job.sid, {}))
         try:
             job.result = fn(job)
             job.finish("done", result=job.result)
+        except JobCancelled:
+            job.error = "Cancelled"; job.finish("cancelled", message="Cancelled")
         except Exception as e:  # noqa: BLE001 — every failure must reach the browser as a message
             print("⚠️ job", job.kind, repr(e))
-            job.finish("error", message=f"{type(e).__name__}: {e}")
+            job.error = f"{type(e).__name__}: {e}"; job.finish("error", message=job.error)
+        finally:
+            SESSIONS[job.sid] = dict(E.S)
+            while len(SESSIONS) > MAX_SESSIONS: SESSIONS.pop(next(iter(SESSIONS)))
+            persist(job); log_job(job)
 
-    WORKER.submit(run)
+    ahead = active_before(job)
+    if ahead: job.emit("progress", frac=0, desc=f"Queued — {ahead} job(s) ahead")
+    job.future = WORKER.submit(run)
     return job
 
 
+def cancel_job(job):
+    """Queued jobs never start. A running job stops at its next progress step (between sentences); training is stopped directly."""
+    if job.status in FINAL: return job.status
+    job.cancelled = True
+    if job.future and job.future.cancel():
+        job.finish("cancelled", message="Cancelled"); job.error = "Cancelled"; persist(job); log_job(job)
+    elif job.kind == "train":
+        E.stop_training()
+    return job.status
+
+
 def progress_cb(job):
-    return lambda frac, desc="": job.emit("progress", frac=round(float(frac), 3), desc=desc)
+    def cb(frac, desc=""):
+        job.check()
+        job.emit("progress", frac=round(float(frac), 3), desc=desc)
+    return cb
 
 
 def get_job(job_id):
     job = JOBS.get(job_id)
     if not job: raise HTTPException(404, "Unknown job")
     return job
+
+
+def stored_job(job_id):
+    safe_id(job_id, "job")
+    try: return json.load(open(os.path.join(jobs_dir(), job_id + ".json"), encoding="utf-8"))
+    except (OSError, ValueError): return None
 
 
 # ═════════════ helpers ═════════════
@@ -102,10 +184,12 @@ def pcm_event(job, sr_audio):
     job.emit("audio", sr=int(sr), pcm=base64.b64encode(pcm.tobytes()).decode())
 
 
-def parts_payload():
-    return [{"index": i + 1, "text": c["text"], "spoken": c["spoken"], "sim": c["sim"], "err": c["err"],
-             "badge": E.badge(c["sim"], c["err"]), "model": c.get("model", E.MODEL_ID)}
-            for i, c in enumerate(E.S.get("chunks", []))]
+def parts_payload(state=None):
+    state = E.S if state is None else state
+    spans = state.get("spans") or []
+    return [{"index": i + 1, "start": round(spans[i][0], 2) if i < len(spans) else None, "end": round(spans[i][1], 2) if i < len(spans) else None, "text": c["text"], "spoken": c["spoken"], "sim": c["sim"], "err": c["err"],
+             "badge": E.badge(c["sim"], c["err"]), "model": c.get("model", E.MODEL_ID), "heard": c.get("heard")}
+            for i, c in enumerate(state.get("chunks", []))]
 
 
 def render_payload(wav_path):
@@ -166,11 +250,33 @@ class TrainBody(BaseModel):
     warmup: float = Field(0.02, ge=0.0, le=0.1)
     save_every: int = Field(250, ge=50)
     resume: bool = False
+    patience: int = Field(0, ge=0, le=20)       # stop early after this many test-loss checks without improvement (0 = off)
 
 
 class EvalBody(BaseModel):
     name: str
     n_sentences: int = Field(4, ge=2, le=10)
+
+
+class QualityEvalBody(BaseModel):
+    voice: str
+    language: str = "Urdu"
+    adapter: str = "Base model only"
+    model: str = "Auto"
+    quality: str = "Final — best quality"
+    fallback: bool = True
+    label: str = ""
+    limit: int | None = Field(None, ge=1, le=12)
+
+
+class CompareEvalBody(BaseModel):
+    a: str
+    b: str
+
+
+class ScoreCandidatesBody(BaseModel):
+    language: str = "Urdu"
+    n_sentences: int = Field(5, ge=2, le=12)
 
 
 class ClipFix(BaseModel):
@@ -186,7 +292,36 @@ class PronBody(BaseModel):
 def create_app():
     app = FastAPI(title="Voice Cloner API", version=__version__)
     origins = [o.strip() for o in os.environ.get("VOICE_CLONER_CORS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
+    api_key = os.environ.get("VOICE_CLONER_API_KEY", "").strip()
+    max_upload = int(float(os.environ.get("VOICE_CLONER_MAX_UPLOAD_MB", "300")) * 1024 * 1024)
+    rate = int(os.environ.get("VOICE_CLONER_RATE", "120"))            # write requests per minute per client
+    hits = defaultdict(deque)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        if request.method != "OPTIONS" and path.startswith("/api/") and path != "/api/health":
+            if api_key:
+                given = request.headers.get("x-api-key") or request.query_params.get("key") or ""
+                if not hmac.compare_digest(given.encode(), api_key.encode()):
+                    return JSONResponse({"detail": "API key missing or wrong"}, status_code=401)
+            if request.method in ("POST", "PUT", "DELETE"):
+                if int(request.headers.get("content-length") or 0) > max_upload:
+                    return JSONResponse({"detail": f"Upload too large (limit {max_upload // 2**20} MB)"}, status_code=413)
+                q, now = hits[request.client.host if request.client else "?"], time.time()
+                while q and now - q[0] > 60: q.popleft()
+                if len(q) >= rate:
+                    return JSONResponse({"detail": "Too many requests — slow down"}, status_code=429, headers={"Retry-After": "10"})
+                q.append(now)
+        sid = request.headers.get("x-session") or request.query_params.get("session") or "default"
+        CURRENT_SID.set(sid if SAFE_ID.match(sid) else "default")
+        return await call_next(request)
+
+    # CORS goes on last so it is the outermost layer: even a 401/429 reaches the browser as a readable error.
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+
+    @app.get("/api/health")
+    def health(): return {"ok": True, "auth_required": bool(api_key), "version": __version__}
 
     # ---------- meta ----------
     @app.get("/api/status")
@@ -203,29 +338,68 @@ def create_app():
         return {"job_id": submit("selftest", lambda job: E.self_test()).id}
 
     # ---------- jobs ----------
+    @app.get("/api/jobs")
+    def jobs_list():
+        rows = [{"id": j.id, "kind": j.kind, "status": j.status, "position": active_before(j) if j.status == "queued" else 0}
+                for j in sorted(JOBS.values(), key=lambda j: j.created, reverse=True)[:20]]
+        return {"jobs": rows}
+
     @app.get("/api/jobs/{job_id}")
     def job_state(job_id: str):
-        j = get_job(job_id)
-        return {"id": j.id, "kind": j.kind, "status": j.status, "result": j.result, "events": len(j.events)}
+        j = JOBS.get(job_id)
+        if j:
+            return {"id": j.id, "kind": j.kind, "status": j.status, "result": j.result, "message": j.error, "events": len(j.events),
+                    "position": active_before(j) if j.status == "queued" else 0}
+        rec = stored_job(job_id)
+        if not rec: raise HTTPException(404, "Unknown job")
+        return {**rec, "events": 0, "position": 0}
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def job_cancel(job_id: str):
+        return {"status": cancel_job(get_job(job_id))}
 
     @app.get("/api/jobs/{job_id}/events")
     def job_events(job_id: str, after: int = 0):
-        j = get_job(job_id)
+        j = JOBS.get(job_id)
+        if not j:                                   # finished before an API restart: replay just the outcome
+            rec = stored_job(job_id)
+            if not rec: raise HTTPException(404, "Unknown job")
+            ev = {"type": "done", "result": rec.get("result")} if rec.get("status") == "done" else {"type": "error", "message": rec.get("message") or "Job failed"}
+            return StreamingResponse(iter([f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"]), media_type="text/event-stream")
 
         def stream():
             i = max(0, after)
             while True:
                 with j.cond:
-                    while i >= len(j.events) and j.status in ("queued", "running"):
+                    while i >= len(j.events) and j.status not in FINAL:
                         j.cond.wait(timeout=15)
-                        if i >= len(j.events) and j.status in ("queued", "running"):
+                        if i >= len(j.events) and j.status not in FINAL:
                             yield ": keep-alive\n\n"
                     batch, i = j.events[i:], len(j.events)
-                    finished = j.status in ("done", "error") and not batch
+                    finished = j.status in FINAL and not batch
                 for ev in batch:
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
                 if finished: return
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.get("/api/metrics")
+    def metrics():
+        path = os.path.join(E.HOME, "logs", "jobs.jsonl")
+        rows = []
+        try:
+            for line in open(path, encoding="utf-8"):
+                try: rows.append(json.loads(line))
+                except ValueError: pass
+        except OSError: pass
+        by_kind = defaultdict(lambda: {"jobs": 0, "failed": 0, "seconds": 0.0})
+        badges, models = defaultdict(int), defaultdict(int)
+        for r in rows:
+            k = by_kind[r["kind"]]; k["jobs"] += 1; k["seconds"] += r.get("seconds", 0)
+            if r["status"] != "done": k["failed"] += 1
+            for b in r.get("badges", []): badges[b] += 1
+            for m in r.get("models", []): models[m] += 1
+        return {"jobs": len(rows), "by_kind": {k: {**v, "avg_seconds": round(v["seconds"] / v["jobs"], 2)} for k, v in by_kind.items()},
+                "badges": dict(badges), "models": dict(models)}
 
     # ---------- voices ----------
     @app.get("/api/voices")
@@ -276,8 +450,9 @@ def create_app():
 
     @app.post("/api/retake")
     def retake(b: RetakeBody):
-        if not E.S.get("chunks"): raise HTTPException(409, "Generate something first")
-        if b.index > len(E.S["chunks"]): raise HTTPException(400, "No such part")
+        chunks = SESSIONS.get(CURRENT_SID.get(), {}).get("chunks")
+        if not chunks: raise HTTPException(409, "Generate something first")
+        if b.index > len(chunks): raise HTTPException(400, "No such part")
 
         def run(job):
             wav, _, _, _ = E.studio_retake(str(b.index), b.text, progress=progress_cb(job))
@@ -286,11 +461,12 @@ def create_app():
 
     @app.get("/api/session")
     def session():
-        return {"parts": parts_payload(), "stamp": E.S.get("stamp")}
+        st = SESSIONS.get(CURRENT_SID.get(), {})
+        return {"parts": parts_payload(st), "stamp": st.get("stamp")}
 
     @app.get("/api/session/parts/{index}/audio")
     def part_audio(index: int):
-        chunks = E.S.get("chunks") or []
+        chunks = SESSIONS.get(CURRENT_SID.get(), {}).get("chunks") or []
         if not 1 <= index <= len(chunks): raise HTTPException(404, "No such part")
         import io, wave
         import numpy as np
@@ -319,7 +495,7 @@ def create_app():
         def run(job):
             n = 0
             for sr_audio in E.live_tts(b.voice, None, "", b.text, b.language, b.adapter, b.denoise, b.fast, b.model):
-                pcm_event(job, sr_audio); n += 1
+                job.check(); pcm_event(job, sr_audio); n += 1
             return {"chunks": n}
         return {"job_id": submit("live", run).id}
 
@@ -335,6 +511,7 @@ def create_app():
                 heard = ""
                 for md, chunk in E.speak_to_clone(path, voice, None, "", in_lang, out_mode, adapter, denoise, fast, model):
                     if md != heard: heard = md; job.emit("heard", text=md)
+                    job.check()
                     if chunk is not None: pcm_event(job, chunk)
                 return {"heard": heard}
             finally: shutil.rmtree(folder, ignore_errors=True)
@@ -380,12 +557,38 @@ def create_app():
         def run(job):
             last = 0.0
             for log, df, status_text in E.train_voice(b.name, b.steps, b.lora_r, b.lora_alpha, b.lora_dropout, b.targets, b.lr,
-                                                      b.batch_tokens, b.grad_acc, b.warmup, b.save_every, b.resume):
+                                                      b.batch_tokens, b.grad_acc, b.warmup, b.save_every, b.resume, b.patience):
                 if time.time() - last < 0.5 and not status_text.startswith("Done"): continue
                 last = time.time()
                 job.emit("train", status=status_text, log=log, points=df.values.tolist() if len(df) else [])
             return {"message": "Training finished"}
         return {"job_id": submit("train", run).id}
+
+    @app.get("/api/datasets/{name}/flags")
+    def dataset_flags(name: str):
+        safe_id(name); return E.dataset_flags(name)
+
+    @app.get("/api/train/estimate")
+    def train_estimate(name: str, steps: int = 1500):
+        safe_id(name); return E.training_estimate(name, steps)
+
+    @app.get("/api/adapters/{name}")
+    def adapter_info(name: str):
+        safe_id(name)
+        try: return E.adapter_info(name)
+        except ValueError as e: raise HTTPException(404, str(e))
+
+    @app.get("/api/adapters/{name}/zip")
+    def adapter_zip(name: str):
+        safe_id(name)
+        try: return FileResponse(E.export_adapter_zip(name), media_type="application/zip", filename=f"{E.safe_name(name)}-adapter.zip")
+        except ValueError as e: raise HTTPException(404, str(e))
+
+    @app.delete("/api/adapters/{name}")
+    def adapter_delete(name: str):
+        safe_id(name)
+        try: return {"message": E.delete_adapter(name), "adapters": E.list_adapters()}
+        except ValueError as e: raise HTTPException(404, str(e))
 
     @app.post("/api/train/stop")
     def stop(): return {"message": E.stop_training()}
@@ -399,6 +602,59 @@ def create_app():
             for md in E.evaluate_checkpoints(b.name, b.n_sentences): job.emit("markdown", text=md)
             return {"markdown": md, "adapters": E.list_adapters()}
         return {"job_id": submit("evaluate", run).id}
+
+    # ---------- measure: fixed-sentence evaluation + reference candidates ----------
+    from . import evalset as EV
+
+    @app.post("/api/eval")
+    def eval_run(b: QualityEvalBody):
+        safe_id(b.voice, "voice")
+        if b.language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
+        q = resolve_choice(b.quality)
+
+        def run(job):
+            rec = EV.run_eval(b.voice, b.language, b.adapter, b.model, q, b.fallback, b.label, b.limit, progress=progress_cb(job))
+            return {"id": rec["id"], "summary": rec["summary"], "judges": rec["judges"], "model": rec["model"]}
+        return {"job_id": submit("eval", run).id}
+
+    @app.get("/api/eval")
+    def eval_list(): return {"runs": EV.list_evals()}
+
+    @app.get("/api/eval/{run_id}")
+    def eval_get(run_id: str):
+        try: return EV.load_eval(run_id)
+        except ValueError as e: raise HTTPException(404, str(e))
+
+    @app.post("/api/eval/compare")
+    def eval_compare(b: CompareEvalBody):
+        try: return EV.compare_evals(b.a, b.b)
+        except ValueError as e: raise HTTPException(400, str(e))
+
+    @app.get("/api/voices/{name}/candidates")
+    def candidates(name: str):
+        safe_id(name, "voice"); return {"candidates": EV.list_candidates(name)}
+
+    @app.post("/api/voices/{name}/candidates")
+    def candidate_add(name: str, language: str = Form("Urdu"), text: str = Form(""), file: UploadFile = File(...)):
+        safe_id(name, "voice")
+        if language not in E.LANG: raise HTTPException(400, "language must be Urdu or English")
+        folder = tmp_folder(); path = save_upload(file, folder)
+
+        def run(job):
+            try: return {"id": EV.add_candidate(name, path, text, language), "candidates": EV.list_candidates(name)}
+            finally: shutil.rmtree(folder, ignore_errors=True)
+        return {"job_id": submit("candidate", run).id}
+
+    @app.post("/api/voices/{name}/candidates/score")
+    def candidates_score(name: str, b: ScoreCandidatesBody):
+        safe_id(name, "voice")
+        return {"job_id": submit("score_candidates", lambda job: EV.score_candidates(name, b.language, b.n_sentences, progress=progress_cb(job))).id}
+
+    @app.post("/api/voices/{name}/candidates/{cid}/apply")
+    def candidate_apply(name: str, cid: str):
+        safe_id(name, "voice"); safe_id(cid, "candidate")
+        try: return {"message": EV.apply_candidate(name, cid)}
+        except ValueError as e: raise HTTPException(400, str(e))
 
     # ---------- history + downloads ----------
     @app.get("/api/history")

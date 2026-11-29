@@ -7,7 +7,10 @@ export type Status = {
   styles: Record<string, { speed: number; pause: number }>;
   train_presets: Record<string, unknown>; base_adapter: string; busy: boolean;
 };
-export type Part = { index: number; text: string; spoken: string; sim: number | null; err: number | null; badge: string; model: string };
+export type Part = {
+  index: number; start: number | null; end: number | null; text: string; spoken: string; sim: number | null; err: number | null;
+  badge: string; model: string; heard: string | null;
+};
 export type RenderResult = { stamp: string; parts: Part[]; files: Record<string, string> };
 export type Clip = { id: string; sec: number; text: string };
 export type HistoryItem = {
@@ -25,6 +28,34 @@ export type JobEvent =
   | { type: "done"; result?: unknown }
   | { type: "error"; message: string };
 
+const SESSION_KEY = "voice-cloner.session", APIKEY_KEY = "voice-cloner.apikey";
+const store = {
+  get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* private mode */ } },
+};
+
+/** One id per browser, so each tab of the studio keeps its own render session on the API. */
+export function sessionId(): string {
+  if (typeof window === "undefined") return "";
+  let id = store.get(SESSION_KEY);
+  if (!id) { id = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`).replace(/[^\w-]/g, "").slice(0, 60); store.set(SESSION_KEY, id); }
+  return id;
+}
+export const getApiKey = () => (typeof window === "undefined" ? "" : store.get(APIKEY_KEY) ?? "");
+export const setApiKey = (k: string) => store.set(APIKEY_KEY, k.trim());
+
+const headers = (extra: Record<string, string> = {}): Record<string, string> => {
+  const h: Record<string, string> = { ...extra, "X-Session": sessionId() };
+  const k = getApiKey(); if (k) h["X-API-Key"] = k;
+  return h;
+};
+
+/** A URL the browser fetches itself (audio tags, downloads, EventSource) can't send headers, so session and key ride in the query. */
+export function asset(path: string): string {
+  const q = new URLSearchParams({ session: sessionId() }); const k = getApiKey(); if (k) q.set("key", k);
+  return `${API}${path}${path.includes("?") ? "&" : "?"}${q}`;
+}
+
 async function parse<T>(r: Response): Promise<T> {
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
@@ -34,14 +65,15 @@ async function parse<T>(r: Response): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export const get = <T,>(path: string) => fetch(API + path, { cache: "no-store" }).then(r => parse<T>(r));
+export const get = <T,>(path: string) => fetch(API + path, { cache: "no-store", headers: headers() }).then(r => parse<T>(r));
 export const send = <T,>(path: string, body?: unknown, method = "POST") =>
-  fetch(API + path, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).then(r => parse<T>(r));
-export const upload = <T,>(path: string, form: FormData) => fetch(API + path, { method: "POST", body: form }).then(r => parse<T>(r));
+  fetch(API + path, { method, headers: headers({ "Content-Type": "application/json" }), body: body === undefined ? undefined : JSON.stringify(body) }).then(r => parse<T>(r));
+export const upload = <T,>(path: string, form: FormData) => fetch(API + path, { method: "POST", headers: headers(), body: form }).then(r => parse<T>(r));
+export const cancelJob = (jobId: string) => send<{ status: string }>(`/api/jobs/${jobId}/cancel`);
 
 /** Subscribe to a job's Server-Sent Events. Returns a function that stops listening. */
 export function listen(jobId: string, onEvent: (e: JobEvent) => void): () => void {
-  const es = new EventSource(`${API}/api/jobs/${jobId}/events`);
+  const es = new EventSource(asset(`/api/jobs/${jobId}/events`));
   let finished = false;
   es.onmessage = m => {
     const e = JSON.parse(m.data) as JobEvent;
@@ -55,3 +87,7 @@ export function listen(jobId: string, onEvent: (e: JobEvent) => void): () => voi
   };
   return () => { finished = true; es.close(); };
 }
+
+export type ClipFlags = { total: number; flagged: number; clips: { id: string; dur: number; text: string; flags: string[]; reasons: string[] }[] };
+export type Estimate = { data_minutes: number; clips: number; warnings: string[]; sec_per_step: number | null; eta_minutes: number | null; eta_note: string };
+export type AdapterInfo = { name: string; base_model: string; exported: string | null; size_mb: number; training: Record<string, unknown> | null };

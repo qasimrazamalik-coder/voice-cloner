@@ -1,5 +1,5 @@
 """HTTP API: every route exercised through FastAPI's TestClient with the fake model from conftest."""
-import base64, json, os
+import base64, json, os, time
 
 import pytest
 
@@ -151,3 +151,123 @@ def test_unknown_job_is_404_and_cors_is_local_only(client):
     assert ok.headers.get("access-control-allow-origin") == "http://localhost:3000"
     bad = client.options("/api/status", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
     assert "access-control-allow-origin" not in bad.headers
+
+
+# ═════════ hardening: sessions, auth, limits, persistence, cancel, metrics ═════════
+def test_two_sessions_do_not_share_retake_state(client, voice):
+    a, b = {"X-Session": "tab-a"}, {"X-Session": "tab-b"}
+    events(client, client.post("/api/generate", json={"voice": voice, "text": "ایک۔\n\nدو۔", "quality": "Draft"}, headers=a))
+    assert len(client.get("/api/session", headers=a).json()["parts"]) == 2
+    assert client.get("/api/session", headers=b).json()["parts"] == []                      # b never rendered anything
+    assert client.post("/api/retake", json={"index": 1, "text": ""}, headers=b).status_code == 409
+    events(client, client.post("/api/generate", json={"voice": voice, "text": "صرف ایک۔", "quality": "Draft"}, headers=b))
+    assert len(client.get("/api/session", headers=a).json()["parts"]) == 2                  # a unchanged by b's render
+    assert client.get("/api/session/parts/1/audio", params={"session": "tab-a"}).status_code == 200
+    assert client.get("/api/session/parts/2/audio", params={"session": "tab-b"}).status_code == 404
+
+
+def test_health_is_open_and_api_key_protects_everything_else(engine, monkeypatch):
+    from voice_cloner import api
+    monkeypatch.setenv("VOICE_CLONER_API_KEY", "s3cret")
+    c = TestClient(api.create_app())
+    assert c.get("/api/health").json()["auth_required"] is True
+    assert c.get("/api/status").status_code == 401
+    assert c.get("/api/status", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert c.get("/api/status", headers={"X-API-Key": "s3cret"}).status_code == 200
+    assert c.get("/api/history", params={"key": "s3cret"}).status_code == 200              # audio/SSE tags cannot set headers
+    bad = c.options("/api/status", headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "GET"})
+    assert bad.status_code == 200                                                          # preflight is never blocked
+
+
+def test_unauthorised_error_is_readable_by_the_browser(engine, monkeypatch):
+    from voice_cloner import api
+    monkeypatch.setenv("VOICE_CLONER_API_KEY", "k")
+    r = TestClient(api.create_app()).get("/api/status", headers={"Origin": "http://localhost:3000"})
+    assert r.status_code == 401 and r.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+
+def test_upload_limit_and_rate_limit(engine, monkeypatch):
+    from voice_cloner import api
+    monkeypatch.setenv("VOICE_CLONER_MAX_UPLOAD_MB", "0.001"); monkeypatch.setenv("VOICE_CLONER_RATE", "3")
+    c = TestClient(api.create_app())
+    big = c.post("/api/reference/analyze", files={"file": ("a.wav", b"x" * 5000, "audio/wav")})
+    assert big.status_code == 413
+    codes = [c.post("/api/train/stop").status_code for _ in range(5)]
+    assert codes[:3] == [200, 200, 200] and 429 in codes[3:]
+
+
+def test_finished_job_survives_memory_loss(client, voice):
+    from voice_cloner import api
+    r = client.post("/api/generate", json={"voice": voice, "text": "محفوظ۔", "quality": "Draft"})
+    jid = r.json()["job_id"]; res = final(events(client, r))["result"]
+    api.JOBS.pop(jid)                                                                      # as after an API restart
+    st = client.get(f"/api/jobs/{jid}").json()
+    assert st["status"] == "done" and st["result"]["stamp"] == res["stamp"]
+    replay = []
+    with client.stream("GET", f"/api/jobs/{jid}/events") as s:
+        replay = [json.loads(l[6:]) for l in s.iter_lines() if l.startswith("data: ")]
+    assert replay[-1]["type"] == "done" and replay[-1]["result"]["stamp"] == res["stamp"]
+    assert client.get("/api/jobs/does-not-exist").status_code == 404
+
+
+def test_cancel_queued_job_never_runs_and_running_job_stops(client, voice):
+    import threading
+    from voice_cloner import api
+    gate, started = threading.Event(), threading.Event()
+    def blocker(job): started.set(); gate.wait(10); return {"ok": True}
+    api.submit("blocker", blocker); assert started.wait(5)
+    queued = client.post("/api/generate", json={"voice": voice, "text": "قطار۔", "quality": "Draft"}).json()["job_id"]
+    assert client.get(f"/api/jobs/{queued}").json()["position"] >= 1
+    assert client.post(f"/api/jobs/{queued}/cancel").json()["status"] == "cancelled"
+    gate.set()
+    evts = events(client, type("R", (), {"status_code": 200, "json": lambda self: {"job_id": queued}, "text": ""})())
+    assert evts[-1] == {"type": "error", "message": "Cancelled"}
+    # a running job stops at its next progress step
+    ran = threading.Event()
+    def slow(job):
+        ran.set()
+        for _ in range(200):
+            job.check(); time.sleep(0.02)
+        return {"ok": True}
+    j = api.submit("slow", slow); assert ran.wait(5)
+    client.post(f"/api/jobs/{j.id}/cancel")
+    deadline = time.time() + 5
+    while j.status not in api.FINAL and time.time() < deadline: time.sleep(0.02)
+    assert j.status == "cancelled"
+
+
+def test_metrics_aggregate_jobs_badges_and_models(client, voice):
+    events(client, client.post("/api/generate", json={"voice": voice, "text": "پیمائش۔", "quality": "Draft"}))
+    m = client.get("/api/metrics").json()
+    assert m["jobs"] >= 1 and m["by_kind"]["generate"]["jobs"] >= 1 and m["by_kind"]["generate"]["avg_seconds"] >= 0
+    assert sum(m["badges"].values()) >= 1 and any("OmniVoice" in k for k in m["models"])
+
+
+def test_eval_and_candidates_over_http(client, engine, voice, ref_clip, monkeypatch):
+    def judge(wav, spoken, lang, ref_emb):
+        engine.HEARD[id(wav)] = (wav, spoken)
+        return engine.take_score(0.9, 0.02), 0.9, 0.02
+    monkeypatch.setattr(engine, "judge", judge)
+    done = final(events(client, client.post("/api/eval", json={"voice": voice, "label": "http", "limit": 2})))
+    assert done["type"] == "done" and done["result"]["summary"]["sentences"] == 2
+    run_id = done["result"]["id"]
+    assert run_id in [r["id"] for r in client.get("/api/eval").json()["runs"]]
+    assert client.get(f"/api/eval/{run_id}").json()["rows"][0]["heard"]
+    assert client.get("/api/eval/nope").status_code == 404
+    assert client.post("/api/eval/compare", json={"a": run_id, "b": run_id}).json()["verdict"] == "no clear difference"
+    assert client.post("/api/eval", json={"voice": "../x"}).status_code == 400
+    # candidates
+    r = client.post(f"/api/voices/{voice}/candidates", data={"language": "Urdu", "text": "کلپ۔"}, files={"file": ("c.wav", WAV, "audio/wav")})
+    cid = final(events(client, r))["result"]["id"]
+    assert client.get(f"/api/voices/{voice}/candidates").json()["candidates"] == [cid]
+    ranked = final(events(client, client.post(f"/api/voices/{voice}/candidates/score", json={"n_sentences": 2})))["result"]
+    assert ranked["judged"] and {x["id"] for x in ranked["ranking"]} == {"current", cid}
+    assert "now the reference" in client.post(f"/api/voices/{voice}/candidates/{cid}/apply").json()["message"]
+    assert client.post(f"/api/voices/{voice}/candidates/zzz/apply").status_code == 400
+
+
+def test_parts_carry_time_spans_for_the_waveform(client, voice):
+    done = final(events(client, client.post("/api/generate", json={"voice": voice, "text": "پہلا جملہ۔\n\nدوسرا جملہ۔", "quality": "Draft"})))
+    parts = done["result"]["parts"]
+    assert len(parts) == 2 and all(p["start"] is not None and p["end"] > p["start"] for p in parts)
+    assert parts[1]["start"] >= parts[0]["end"]                       # parts do not overlap; the pause sits between them

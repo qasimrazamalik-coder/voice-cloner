@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { API, get, upload } from "@/lib/api";
+import { asset, get, upload } from "@/lib/api";
 import { useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import { Button, Card, ErrorBox, Field, Input, Select, Toggle, Progress } from "@/components/ui";
@@ -53,7 +53,7 @@ export default function Voices() {
           </Field>
           <Toggle checked={denoise} onChange={setDenoise} label="Clean noise before saving" />
           <Button onClick={submit} disabled={!file || !name.trim() || save.running}>{save.running ? "Saving…" : "Save voice"}</Button>
-          <Progress frac={save.frac} desc={save.desc} running={save.running} />
+          <Progress frac={save.frac} desc={save.desc} running={save.running} onCancel={save.cancel} cancelling={save.cancelling} />
           <ErrorBox message={err ?? save.error} />
           {save.result && <p className="text-sm text-accent">{save.result.message}</p>}
         </div>
@@ -71,7 +71,7 @@ export default function Voices() {
         </ul>
         {detail && (
           <div className="mt-5 space-y-3">
-            <audio controls className="w-full" src={API + detail.audio} />
+            <audio controls className="w-full" src={asset(detail.audio)} />
             {detail.text && <p dir="auto" className="urdu text-sm text-mute">“{detail.text}”</p>}
             <pre className="whitespace-pre-wrap rounded-lg border border-line bg-raise p-3 text-xs">{detail.quality}</pre>
           </div>

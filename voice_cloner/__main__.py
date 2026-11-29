@@ -7,7 +7,7 @@
     python -m voice_cloner say   --voice NAME --text "..." --model "Urdu fine-tune" [--no-fallback]
     python -m voice_cloner selftest
 """
-import argparse, os, shutil, sys
+import argparse, json, os, shutil, sys
 
 
 def _quality(name):
@@ -56,6 +56,14 @@ def main(argv=None):
     s.add_argument("--no-fallback", action="store_true", help="do not retry weak parts or fall back to other models")
     s.add_argument("--out", default="voice_cloner_output.wav")
 
+    ev = sub.add_parser("eval", help="render a fixed sentence set and score it (voice match, word error, time); or compare two runs")
+    ev.add_argument("--voice", help="name of a saved voice")
+    ev.add_argument("--lang", choices=["ur", "en"], default="ur")
+    ev.add_argument("--adapter", default=None); ev.add_argument("--model", default=None)
+    ev.add_argument("--quality", default="Final"); ev.add_argument("--label", default="")
+    ev.add_argument("--no-fallback", action="store_true"); ev.add_argument("--limit", type=int, default=None, help="only the first N sentences")
+    ev.add_argument("--compare", nargs=2, metavar=("RUN_A", "RUN_B"), help="compare two saved runs instead of rendering")
+
     sub.add_parser("selftest", help="check GPU, models and accuracy end to end")
     args = p.parse_args(argv)
 
@@ -81,6 +89,15 @@ def main(argv=None):
         shutil.copy(wav, args.out)
         for f in files: shutil.copy(f, os.path.splitext(args.out)[0] + os.path.splitext(f)[1])
         print(report); print(f"\n✅ saved {args.out}")
+    elif args.cmd == "eval":
+        from . import evalset
+        if args.compare: print(evalset.compare_evals(*args.compare)["markdown"]); return
+        if not args.voice: raise SystemExit("eval needs --voice NAME (or --compare RUN_A RUN_B)")
+        language = {v: k for k, v in engine.LANG.items()}[args.lang]
+        rec = evalset.run_eval(args.voice, language, args.adapter or engine.BASE_ONLY, _model(args.model), _quality(args.quality),
+                               not args.no_fallback, args.label, args.limit, progress=lambda frac, desc="": print(f"  {desc}", file=sys.stderr))
+        print(json.dumps(rec["summary"], ensure_ascii=False, indent=1)); print(f"\n✅ saved run {rec['id']}")
+        if not rec["judges"]: print("⚠ no judge was available — scores are empty; install faster-whisper and transformers to measure.")
     elif args.cmd == "selftest":
         print(engine.self_test().replace("\n\n", "\n"))
 

@@ -50,8 +50,12 @@ librosa.resample = lambda y, orig_sr, target_sr: np.asarray(y)[:: max(1, orig_sr
 sys.modules["librosa"] = librosa
 soundfile = types.ModuleType("soundfile")
 def _write(path, y, sr, subtype=None, format=None):
-    AUDIO[path] = (np.asarray(y), sr)
-    with open(path, "wb") as fh: fh.write(b"RIFF")
+    """Stores the samples in memory and writes a real (playable, decodable) 16-bit WAV, so browser tests can draw a waveform."""
+    import wave
+    y = np.asarray(y); AUDIO[path] = (y, sr)
+    pcm = (np.clip(y.astype(np.float32), -1, 1) * 32767).astype("<i2")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(int(sr)); w.writeframes(pcm.tobytes())
 soundfile.write = _write
 sys.modules["soundfile"] = soundfile
 

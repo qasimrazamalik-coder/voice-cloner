@@ -80,6 +80,10 @@ The voice, language, **speech model**, adapter and **auto-fix/fallback** choice 
 
 The API has **no login** and is meant for one person on `127.0.0.1`. CORS only allows `localhost:3000`; set `VOICE_CLONER_CORS="https://your.site"` to change it. Do not expose it to the internet without your own authentication in front.
 
+**Shared or remote use.** Set `VOICE_CLONER_API_KEY` before starting the API and enter the same key in *Settings*; also available: `VOICE_CLONER_MAX_UPLOAD_MB` (default 300) and `VOICE_CLONER_RATE` (write requests per minute per client, default 120). Each browser keeps its own render session. This is a light guard for a trusted network, not a full login system.
+
+**Measure before you tune.** `python -m voice_cloner eval --voice NAME --label baseline` renders a fixed sentence set and records voice match, word error and time; run it again after changing the model, adapter or reference and `python -m voice_cloner eval --compare RUN_A RUN_B` shows which is better. The judges are Whisper and WavLM; if they can't load, the scores are empty and it says so. The Studio's *Compare* page does the same for one text you type.
+
 No GPU? `python tests/dev_stub_server.py` runs the real API on silent stand-in models, to try the interface only.
 
 ## 🎤 Getting the best clone
@@ -124,6 +128,7 @@ examples/       sample Urdu + English reel scripts
 pip install pytest numpy pandas fastapi httpx python-multipart uvicorn
 pytest -q
 cd web && npm ci && npm run typecheck && npm run build   # frontend
+npx playwright install chromium && npm run e2e            # browser tests (real API on stub models + the Next build)
 ```
 
 The suite runs the whole pipeline (studio, retake, batch, live streaming, voice library, history, dataset tools) on a CPU using stand-ins for the models. It also checks that every button in the app is wired to a handler that accepts its inputs. CI runs it on Python 3.10–3.12.

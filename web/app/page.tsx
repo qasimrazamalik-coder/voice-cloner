@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
-import { API, RenderResult, send } from "@/lib/api";
+import { asset, RenderResult, send } from "@/lib/api";
+import { useDraft } from "@/lib/draft";
+import Waveform from "@/components/Waveform";
 import { renderBody, useApp } from "@/lib/store";
 import { useJob } from "@/lib/useJob";
 import VoiceBar from "@/components/VoiceBar";
@@ -19,6 +21,7 @@ export default function Studio() {
   const result = retake.result ?? job.result;
   const busy = job.running || retake.running || zip.running;
   const urdu = s.language === "Urdu";
+  const draft = useDraft(text, setText);
   const ready = !!status && !!s.voice && text.trim().length > 0;
 
   const render = () => {
@@ -36,16 +39,22 @@ export default function Studio() {
       <VoiceBar />
       <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
         <Card title="Script" hint={batch ? "Separate scripts with a line containing only ---. One zip comes back." : "Blank line = new paragraph. Sentences are rendered, judged and retried individually."}>
-          <textarea value={text} onChange={e => setText(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={10}
+          <textarea value={text} onChange={e => setText(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={10} aria-label="Script"
             placeholder={urdu ? "یہاں اپنا اسکرپٹ لکھیں…" : "Write your script here…"}
             className={cx("w-full resize-y rounded-lg border border-line bg-raise p-3 text-text placeholder:text-mute/60", urdu && "urdu")} />
           <div className="mt-4 flex flex-wrap items-center gap-4">
             <Button onClick={render} disabled={!ready || busy}>{busy ? "Rendering…" : batch ? "Render batch" : "Render"}</Button>
             <Toggle checked={batch} onChange={setBatch} label="Batch (many scripts → zip)" />
             <span className="text-xs text-mute">{text.trim().length.toLocaleString()} characters</span>
+            {draft.canRestore && (
+              <button type="button" onClick={draft.restore} className="min-h-11 rounded-lg border border-line px-3 text-xs text-accent hover:border-accent sm:min-h-8">
+                Restore saved draft ({new Date(draft.saved!.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
+              </button>
+            )}
           </div>
           <div className="mt-4 space-y-3">
-            <Progress frac={job.frac || zip.frac} desc={job.desc || zip.desc} running={job.running || zip.running} />
+            <Progress frac={job.frac || zip.frac} desc={job.desc || zip.desc} running={job.running || zip.running}
+              onCancel={job.running ? job.cancel : zip.cancel} cancelling={job.cancelling || zip.cancelling} />
             <ErrorBox message={job.error ?? zip.error ?? retake.error} />
           </div>
         </Card>
@@ -71,16 +80,16 @@ export default function Studio() {
 
       {zip.result && (
         <Card title="Batch ready">
-          <a className="text-accent underline" href={API + zip.result.zip}>Download zip</a>
+          <a className="text-accent underline" href={asset(zip.result.zip)}>Download zip</a>
           <pre className="mt-3 whitespace-pre-wrap text-xs text-mute">{zip.result.summary}</pre>
         </Card>
       )}
 
       {result && (
         <Card title="Result" hint="🟢 strong · 🟡 fair · 🔴 weak. Pick a part to hear it and re-record just that sentence.">
-          <audio key={`${result.stamp}-${rev}`} controls className="w-full" src={`${API}${result.files.wav ?? ""}?v=${rev}`} />
+          <Waveform key={`${result.stamp}-${rev}`} src={asset(`${result.files.wav ?? ""}?v=${rev}`)} parts={result.parts} selected={sel} onSelect={setSel} />
           <div className="mt-3 flex flex-wrap gap-4 text-sm">
-            {Object.entries(result.files).map(([k, u]) => <a key={k} href={API + u} className="text-accent underline" download>{k.toUpperCase()}</a>)}
+            {Object.entries(result.files).map(([k, u]) => <a key={k} href={asset(u)} className="text-accent underline" download>{k.toUpperCase()}</a>)}
           </div>
           <ul className="mt-5 divide-y divide-line rounded-lg border border-line">
             {result.parts.map(p => (
@@ -90,6 +99,12 @@ export default function Studio() {
                   <span title={BADGE[p.badge]} className="mt-1 text-base">{p.badge}</span>
                   <span className="flex-1">
                     <span dir={urdu ? "rtl" : "ltr"} className={cx("block", urdu && "urdu text-base")}>{p.text}</span>
+                    {p.badge !== "🟢" && p.heard && (
+                      <span className="mt-0.5 flex items-baseline gap-2 text-xs text-mute" data-testid="heard">
+                        <span className="shrink-0">The judge heard:</span>
+                        <span dir={urdu ? "rtl" : "ltr"} className={cx("min-w-0 flex-1", urdu && "urdu !text-sm")}>{p.heard}</span>
+                      </span>
+                    )}
                     <span className="text-[11px] text-mute">
                       #{p.index} · {p.err != null ? `word error ${(p.err * 100).toFixed(0)}%` : "not scored"}{p.sim != null && ` · voice match ${(p.sim * 100).toFixed(0)}%`} · {p.model.split("/").pop()}
                     </span>
@@ -100,18 +115,18 @@ export default function Studio() {
           </ul>
           {part && (
             <div className="mt-4 space-y-3">
-              <audio key={`${sel}-${rev}`} controls className="w-full" src={`${API}/api/session/parts/${sel}/audio?v=${rev}`} />
+              <audio key={`${sel}-${rev}`} controls className="w-full" src={asset(`/api/session/parts/${sel}/audio?v=${rev}`)} />
               <textarea value={fix} onChange={e => setFix(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={2}
                 className={cx("w-full rounded-lg border border-line bg-raise p-3", urdu && "urdu")} />
               <div className="flex items-center gap-3">
                 <Button variant="ghost" onClick={doRetake} disabled={busy}>Re-record part {sel}</Button>
-                <Progress frac={retake.frac} desc={retake.desc} running={retake.running} />
+                <Progress frac={retake.frac} desc={retake.desc} running={retake.running} onCancel={retake.cancel} cancelling={retake.cancelling} />
               </div>
             </div>
           )}
         </Card>
       )}
-      {!result && !busy && <button onClick={() => void refresh()} className="text-xs text-mute underline">Refresh voices and models</button>}
+      {!result && !busy && <button onClick={() => void refresh()} className="min-h-11 text-xs text-mute underline sm:min-h-0">Refresh voices and models</button>}
     </>
   );
 }

@@ -21,3 +21,6 @@ body { min-height: 100vh; -webkit-font-smoothing: antialiased; }
 .urdu { font-family: var(--font-urdu); line-height: 2.1; font-size: 1.15rem; }
 input, select, textarea { color-scheme: dark; }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

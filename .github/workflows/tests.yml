@@ -17,8 +17,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install ffmpeg (audio decode/export paths)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install test dependencies (heavy ML libraries are stubbed in tests/conftest.py)
-        run: pip install pytest numpy pandas fastapi httpx python-multipart uvicorn
+        run: pip install pytest numpy pandas scipy fastapi httpx python-multipart uvicorn 'mcp>=2.0'
       - name: Byte-compile
         run: python -m compileall -q voice_cloner
       - name: Run tests
@@ -41,3 +43,35 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install ffmpeg (export formats)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Python deps for the stub API
+        run: pip install numpy pandas scipy fastapi httpx python-multipart uvicorn pytest
+      - name: Web deps + browser
+        working-directory: web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run build
+      - name: Browser tests (real API on CPU stubs + production Next build)
+        working-directory: web
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+

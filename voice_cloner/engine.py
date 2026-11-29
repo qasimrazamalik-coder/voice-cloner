@@ -182,7 +182,34 @@ def en_number(num_str, is_int):
     except Exception:
         return num_str
 
+UR_MONTHS = "جنوری فروری مارچ اپریل مئی جون جولائی اگست ستمبر اکتوبر نومبر دسمبر".split()
+EN_MONTHS = "January February March April May June July August September October November December".split()
+TITLES = {"ur": {"Dr": "ڈاکٹر", "Mr": "مسٹر", "Mrs": "مسز", "Ms": "مس", "Prof": "پروفیسر"},
+          "en": {"Dr": "Doctor", "Mr": "Mister", "Mrs": "Missus", "Ms": "Miss", "Prof": "Professor"}}
+
+def expand_symbols(text, lang):
+    """Things a reader says differently from how they are written: currency, dates (day first), clock times, titles.
+    Numbers are left as digits for numbers_to_words() to speak."""
+    ur = lang == "ur"
+    def date(m):
+        d, mo, y = int(m.group(1)), int(m.group(2)), m.group(3)
+        if not (1 <= d <= 31 and 1 <= mo <= 12): return m.group(0)
+        y = f"20{y}" if len(y) == 2 else y
+        return f"{d} {(UR_MONTHS if ur else EN_MONTHS)[mo - 1]} {y}"
+    text = re.sub(r"(?<!\d)(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4}|\d{2})(?!\d)", date, text)
+    def clock(m):
+        h, mi = int(m.group(1)), int(m.group(2))
+        if h > 23 or mi > 59: return m.group(0)
+        if ur: return f"{h} بجے" if mi == 0 else f"{h} بج کر {mi} منٹ"       # "بجے" already written after the time is absorbed
+        return f"{h} o'clock" if mi == 0 else f"{h} oh {mi}" if mi < 10 else f"{h} {mi}"
+    text = re.sub(r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])(?:\s*بجے)?", clock, text)
+    text = re.sub(r"(?:Rs\.?|PKR|₨)\s*(\d[\d,]*(?:\.\d+)?)", lambda m: f"{m.group(1)} " + ("روپے" if ur else "rupees"), text, flags=re.I)
+    text = re.sub(r"\$\s*(\d[\d,]*(?:\.\d+)?)", lambda m: f"{m.group(1)} " + ("ڈالر" if ur else "dollars"), text)
+    text = re.sub(r"\b(Dr|Mr|Mrs|Ms|Prof)\.(?=\s)", lambda m: TITLES["ur" if ur else "en"][m.group(1)], text)
+    return text
+
 def numbers_to_words(text, lang):
+    text = expand_symbols(text, lang)
     text = text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
     def repl(m):
@@ -454,17 +481,32 @@ def gen_takes(spoken, voice, lang, steps, speed, n):
 
 def take_score(sim, err): return (sim or 0.0) - 1.5 * (err or 0.0)
 
+HEARD = {}          # id(take) → (take, what Whisper heard); lets the UI show *why* a part was marked weak
+_last_heard = None
+
+def pop_heard():
+    """What Whisper heard in the take chosen by the most recent best_take() call (None when ASR is unavailable)."""
+    global _last_heard
+    h, _last_heard = _last_heard, None
+    return h
+
 def judge(wav, spoken, lang, ref_emb):
     emb = speaker_embedding(wav, SR) if ref_emb is not None else None
     sim = float(torch.dot(emb, ref_emb)) if emb is not None else None
-    err = cer(spoken, transcribe(wav, SR, lang)) if get_asr() is not None else None
+    heard = transcribe(wav, SR, lang) if get_asr() is not None else None
+    HEARD[id(wav)] = (wav, heard)
+    err = cer(spoken, heard) if heard is not None else None
     return take_score(sim, err), sim, err
 
 def best_take(spoken, voice, lang, steps, speed, n, ref_emb, judged=True):
+    global _last_heard
     takes = gen_takes(spoken, voice, lang, steps, speed, n)
+    _last_heard = None
     if not judged: return takes[0], None, None
+    HEARD.clear()
     scored = [(judge(w, spoken, lang, ref_emb), w) for w in takes]
     (_, sim, err), w = max(scored, key=lambda x: x[0][0])
+    _last_heard = HEARD.get(id(w), (None, None))[1]; HEARD.clear()
     return w, sim, err
 
 def badge(sim, err):
@@ -473,12 +515,43 @@ def badge(sim, err):
     if (err is None or err <= 0.05) and (sim is None or sim >= 0.80): return "🟢"
     return "🟡"
 
+def split_point(spoken):
+    """Where to cut a sentence for a retry: the comma nearest the middle, else the word boundary nearest the middle.
+    None when it is too short to split (under 6 words)."""
+    words = spoken.split()
+    if len(words) < 6: return None
+    mid = len(spoken) / 2
+    commas = [m.end() for m in re.finditer(r"[,،;؛]", spoken) if 10 < m.end() < len(spoken) - 10]
+    if commas: return min(commas, key=lambda i: abs(i - mid))
+    spaces = [m.start() for m in re.finditer(r" ", spoken)]
+    return min(spaces, key=lambda i: abs(i - mid))
+
+def split_retry(spoken, voice, lang, steps, speed, takes, ref_emb):
+    """A long sentence that keeps failing often fails in one spot. Render the two halves separately, join them with a
+    short breath, and judge the whole thing against the full text. → (wav, sim, err, heard) or None."""
+    cut = split_point(spoken)
+    if cut is None: return None
+    halves = [h.strip() for h in (spoken[:cut], spoken[cut:]) if h.strip()]
+    if len(halves) < 2: return None
+    parts = [tidy_chunk(best_take(h, voice, lang, steps, speed, takes, None)[0], SR) for h in halves]
+    pause = np.zeros(int(SR * 0.18), dtype=np.float32)
+    joined = np.concatenate([parts[0], pause, parts[1]])
+    _, sim, err = judge(joined, spoken, lang, ref_emb)
+    heard = HEARD.pop(id(joined), (None, None))[1]; HEARD.clear()
+    return joined, sim, err, heard
+
 def take_with_escalation(spoken, voice, lang, steps, speed, takes, ref_emb):
-    """Best take; if the judges still mark it 🔴, try once more with more takes and more diffusion steps."""
-    wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb)
+    """Best take; if the judges still mark it 🔴: (1) more takes and more diffusion steps, (2) the sentence split in two.
+    Each step is kept only if it scores better. The winner's heard-text is left for pop_heard()."""
+    global _last_heard
+    wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb); heard = pop_heard()
     if badge(sim, err) == "🔴" and takes < 5:
-        w2, s2, e2 = best_take(spoken, voice, lang, steps + 16, speed, 5, ref_emb)
-        if take_score(s2, e2) > take_score(sim, err): wav, sim, err = w2, s2, e2
+        w2, s2, e2 = best_take(spoken, voice, lang, steps + 16, speed, 5, ref_emb); h2 = pop_heard()
+        if take_score(s2, e2) > take_score(sim, err): wav, sim, err, heard = w2, s2, e2, h2
+    if badge(sim, err) == "🔴":
+        r = split_retry(spoken, voice, lang, steps + 16, speed, 3, ref_emb)
+        if r and take_score(r[1], r[2]) > take_score(sim, err): wav, sim, err, heard = r
+    _last_heard = heard
     return wav, sim, err
 
 # ═════════════ studio session ═════════════
@@ -496,8 +569,9 @@ def run_fallbacks(bad):
         for i in list(bad):
             c = S["chunks"][i]
             wav, sim, err = best_take(c["spoken"], voice, S["lang"], S["steps"], S["speed"], max(S["takes"], 3), S["ref_emb"])
+            heard = pop_heard()
             if take_score(sim, err) > take_score(c["sim"], c["err"]):
-                c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=mid)
+                c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=mid, heard=heard)
             if badge(c["sim"], c["err"]) != "🔴": bad.remove(i)
 
 def report_md():
@@ -512,6 +586,7 @@ def report_md():
 def render():
     audio, spans = assemble([c["wav"] for c in S["chunks"]], [c["pause"] for c in S["chunks"]], SR, S["pause_scale"])
     audio = master(audio, SR)
+    S["spans"] = spans                                   # (start, end) seconds of each part in the final audio, for the UI waveform
     stamp = S["stamp"]
     wav_path, srt_path = f"{HISTORY}/{stamp}.wav", f"{HISTORY}/{stamp}.srt"
     sf.write(wav_path, audio, SR, subtype="PCM_24")
@@ -519,6 +594,7 @@ def render():
     mp3_path = write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
     json.dump({"title": S["title"], "language": S["lang"], "adapter": S["adapter"], "voice": S["voice_name"],
                "duration": round(len(audio) / SR, 1), "sentences": [c["text"] for c in S["chunks"]],
+               "spans": [[round(float(a), 3), round(float(b), 3)] for a, b in spans],   # lets the export bundle cut per-sentence stems later
                "models": sorted({c.get("model", MODEL_ID) for c in S["chunks"]})},
               open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
     return wav_path, [p for p in (mp3_path, srt_path) if p]
@@ -545,7 +621,7 @@ def studio_generate(voice_choice, ref_audio, ref_text, text, language, adapter, 
         spoken = prepare_text(chunk, lang, pron)
         wav, sim, err = (take_with_escalation if fallback and takes > 1 else best_take)(spoken, voice, lang, steps, speed, takes, ref_emb)
         S["chunks"].append({"text": chunk, "spoken": spoken, "pause": pause, "wav": tidy_chunk(wav, SR), "sim": sim, "err": err,
-                            "model": chain[0]})
+                            "model": chain[0], "heard": pop_heard()})
     bad = [i for i, c in enumerate(S["chunks"]) if badge(c["sim"], c["err"]) == "🔴"]
     if fallback and bad and len(chain) > 1:
         if progress: progress(0.95, desc=f"Retrying {len(bad)} weak part(s) on fallback models…")
@@ -562,7 +638,7 @@ def studio_retake(idx, new_text, progress=None):
     c["spoken"] = prepare_text(c["text"], S["lang"], S["pron"])
     if progress: progress(0.3, desc=f"Retaking sentence {idx}…")
     wav, sim, err = best_take(c["spoken"], S["voice"], S["lang"], S["steps"], S["speed"], max(S["takes"], 3), S["ref_emb"])
-    c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=S["chain"][0])
+    c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=S["chain"][0], heard=pop_heard())
     if S["fallback"] and badge(sim, err) == "🔴" and len(S["chain"]) > 1: run_fallbacks([int(idx) - 1])
     wav_path, downloads = render()
     return wav_path, downloads, report_md(), (SR, to_int16(c["wav"]))
@@ -742,10 +818,59 @@ TRAIN = {"proc": None}
 
 def ds_dir(name): return f"{DATASETS}/{name}"
 
+def clip_stats(y, sr):
+    """Loudness facts about a clip as recorded (before normalising): peak, and the share of 20 ms frames that are near-silent."""
+    y = np.asarray(y, dtype=np.float32)
+    if len(y) == 0: return {"peak": 0.0, "quiet": 1.0}
+    hop = max(1, int(sr * 0.02)); n = len(y) // hop
+    if n == 0: return {"peak": round(float(np.max(np.abs(y))), 3), "quiet": 0.0}
+    rms = np.sqrt(np.mean(y[: n * hop].reshape(n, hop) ** 2, axis=1))
+    floor = max(float(np.max(rms)) * 0.05, 1e-4)
+    return {"peak": round(float(np.max(np.abs(y))), 3), "quiet": round(float(np.mean(rms < floor)), 3)}
+
+FLAG_LABELS = {"low_confidence": "Whisper was unsure (transcript may be wrong)", "too_short": "very short clip", "too_long": "very long clip",
+               "clipping": "audio clips (too loud at the source)", "silence": "mostly silence", "fast_text": "more text than the audio can hold",
+               "slow_text": "far less text than the audio length"}
+
+def clip_flags(e):
+    """Reasons a dataset clip deserves a look. Heuristics, not verdicts: they point where to listen first."""
+    flags, dur, text = [], e.get("dur", 0), (e.get("text") or "").strip()
+    if e.get("lp", 0) < -0.7: flags.append("low_confidence")
+    if dur < 1.5: flags.append("too_short")
+    if dur > 14: flags.append("too_long")
+    if e.get("peak", 0) >= 0.99: flags.append("clipping")
+    if e.get("quiet", 0) > 0.4: flags.append("silence")
+    if dur >= 1.0 and text:
+        cps = len(text.replace(" ", "")) / dur
+        if cps > 25: flags.append("fast_text")
+        elif cps < 3: flags.append("slow_text")
+    return flags
+
+def dataset_flags(name):
+    """[{id, dur, text, lp, flags:[...]}] for the flagged clips only, worst first, plus totals."""
+    entries = load_entries(safe_name(name))
+    rows = [{"id": e["id"], "dur": e.get("dur", 0), "text": e["text"], "lp": e.get("lp"), "flags": f,
+             "reasons": [FLAG_LABELS[x] for x in f]} for e in entries if (f := clip_flags(e))]
+    rows.sort(key=lambda r: -len(r["flags"]))
+    return {"total": len(entries), "flagged": len(rows), "clips": rows}
+
 def write_splits(name, entries):
-    rnd = random.Random(0); items = entries[:]; rnd.shuffle(items)
-    n_dev = max(2, len(items) // 20) if len(items) >= 10 else 1
-    dev, train = items[:n_dev], items[n_dev:]
+    items = entries[:]
+    srcs = sorted({e["src"] for e in items if e.get("src")})
+    if len(srcs) >= 3 and all(e.get("src") for e in items):
+        # hold out whole recordings: clips cut from one take share a voice, room and mic, so a random split would let the test
+        # set leak into training and flatter the adapter
+        rnd = random.Random(0); rnd.shuffle(srcs)
+        target = max(2, len(items) // 20)
+        held, count = set(), 0
+        for sname in srcs[:-1]:                       # always leave at least one recording for training
+            if count >= target: break
+            held.add(sname); count += sum(1 for e in items if e["src"] == sname)
+        dev = [e for e in items if e["src"] in held]; train = [e for e in items if e["src"] not in held]
+    else:
+        rnd = random.Random(0); rnd.shuffle(items)
+        n_dev = max(2, len(items) // 20) if len(items) >= 10 else 1
+        dev, train = items[:n_dev], items[n_dev:]
     for split, rows in (("train", train), ("dev", dev)):
         with open(f"{ds_dir(name)}/{split}.jsonl", "w", encoding="utf-8") as fh:
             for r in rows:
@@ -785,8 +910,10 @@ def prepare_dataset(name, language, files, denoise, min_len, max_len):
         for s, e, t, lp in merge_segments(segs, float(min_len), float(max_len)):
             a, b = max(0, int((s - 0.1) * sr)), min(len(y), int((e + 0.15) * sr))
             cid = f"{name}_{n:05d}"; n += 1; p = f"{clips}/{cid}.wav"
-            sf.write(p, peak_norm(y[a:b]), sr)
-            entries.append({"id": cid, "audio_path": p, "text": t, "language_id": lang, "dur": round((b - a) / sr, 2), "lp": round(lp, 3)})
+            raw_clip = y[a:b]
+            sf.write(p, peak_norm(raw_clip), sr)
+            entries.append({"id": cid, "audio_path": p, "text": t, "language_id": lang, "dur": round((b - a) / sr, 2), "lp": round(lp, 3),
+                            "src": os.path.basename(f), **clip_stats(raw_clip, sr)})
         log.append(f"  ✓ {os.path.basename(f)} → {n} clips so far"); yield "\n".join(log), "", []
     if len(entries) < 5: raise ValueError(f"Only {len(entries)} usable clips — need more clean speech (aim for 15+ minutes).")
     save_entries(name, entries); ntr, ndv = write_splits(name, entries)
@@ -859,7 +986,7 @@ TRAIN_PRESETS = {  # steps scale with data; LoRA rank/targets for capacity
     "Thorough — 40+ min": dict(steps=3000, lora_r=64, lr=8e-5),
 }
 
-def train_voice(name, steps, lora_r, lora_alpha, lora_dropout, targets, lr, batch_tokens, grad_acc, warmup, save_every, resume):
+def train_voice(name, steps, lora_r, lora_alpha, lora_dropout, targets, lr, batch_tokens, grad_acc, warmup, save_every, resume, patience=0):
     name = safe_name(name)
     if not load_entries(name): raise ValueError("Prepare a dataset with this name first (step 1).")
     free_models()
@@ -906,20 +1033,31 @@ def train_voice(name, steps, lora_r, lora_alpha, lora_dropout, targets, lr, batc
                   "--data_config", f"{run}/data_config.json", "--output_dir", exp]
     bar_re = re.compile(r"\|\s*(\d+)/(\d+)\s*\[")
     step_re, loss_re, eval_re = re.compile(r"[Ss]tep\D{0,3}(\d+)"), re.compile(r"train/loss:\s*([0-9.eE+-]+)"), re.compile(r"Eval Loss:\s*([0-9.eE+-]+)")
-    last_step = 0; t0 = time.time()
+    last_step = 0; t0 = time.time(); best_eval, evals_since_best, stopped_early = None, 0, False
     for line in _run_stream(cmd):
         m = step_re.search(line) or bar_re.search(line)
         if m: last_step = max(last_step, int(m.group(1)))
         m = loss_re.search(line)
         if m: pts.append([last_step, float(m.group(1)), "train"])
         m = eval_re.search(line)
-        if m: pts.append([last_step, float(m.group(1)), "test"])
+        if m:
+            pts.append([last_step, float(m.group(1)), "test"]); v = float(m.group(1))
+            if best_eval is None or v < best_eval - 1e-4: best_eval, evals_since_best = v, 0
+            else: evals_since_best += 1
+            if int(patience) > 0 and evals_since_best >= int(patience) and not stopped_early:
+                stopped_early = True; log.append(f"⏹ test loss has not improved for {patience} checks — stopping early (checkpoints so far are kept)")
+                stop_training()
         if line.strip() and ("%|" not in line or len(log) == 0 or "%|" not in log[-1]): log.append(line[-200:])
         elif "%|" in line: log[-1] = line[-200:]
         el = time.time() - t0
         eta = f" · ~{(el / last_step) * (int(steps) - last_step) / 60:.0f} min left" if last_step > 5 else ""
         yield out(f"Training… step {last_step}/{steps}{eta}")
-    log.append("✅ Training finished — now run **Pick best checkpoint**.")
+    el = time.time() - t0
+    json.dump({"steps_requested": int(steps), "steps_done": last_step, "seconds": round(el), "sec_per_step": round(el / last_step, 3) if last_step > 5 else None,
+               "data_minutes": round(sum(e.get("dur", 0) for e in load_entries(name)) / 60, 1), "lora_r": int(lora_r), "lr": float(lr),
+               "stopped_early": stopped_early, "best_test_loss": best_eval, "finished": time.strftime("%Y-%m-%d %H:%M")},
+              open(f"{run}/train_meta.json", "w"))
+    log.append("✅ Training finished" + (" early" if stopped_early else "") + " — now run **Pick best checkpoint**.")
     yield out("Done ✅")
 
 def list_checkpoints(name):
@@ -933,8 +1071,54 @@ def export_adapter(name, ckpt):
     for f in os.listdir(ckpt):
         if f.startswith(("adapter_", "tokenizer", "special_tokens", "vocab", "merges", "added_tokens")):
             shutil.copy(f"{ckpt}/{f}", dst)
-    json.dump({"from": ckpt, "exported": time.strftime("%Y-%m-%d %H:%M")}, open(f"{dst}/source.json", "w"))
+    meta = {"from": ckpt, "exported": time.strftime("%Y-%m-%d %H:%M"), "base_model": MODEL_ID}
+    try: meta["training"] = json.load(open(f"{RUNS}/{safe_name(name)}/train_meta.json"))
+    except (OSError, ValueError): pass
+    json.dump(meta, open(f"{dst}/source.json", "w"))
     return dst
+
+def adapter_info(name):
+    """What is known about a trained adapter: base model, when exported, how it was trained, size on disk."""
+    name = safe_name(name); d = f"{ADAPTERS}/{name}/final"
+    if not os.path.exists(f"{d}/adapter_config.json"): raise ValueError("No such adapter.")
+    try: meta = json.load(open(f"{d}/source.json"))
+    except (OSError, ValueError): meta = {}
+    size = sum(os.path.getsize(f"{d}/{f}") for f in os.listdir(d) if os.path.isfile(f"{d}/{f}"))
+    return {"name": name, "base_model": meta.get("base_model", "unknown (exported before this was recorded)"), "exported": meta.get("exported"),
+            "training": meta.get("training"), "size_mb": round(size / 1e6, 1)}
+
+def delete_adapter(name):
+    name = safe_name(name)
+    if name not in list_adapters() or name == BASE_ONLY: raise ValueError("No such adapter.")
+    if M.get("adapter") == name: free_models(keep_judges=True)
+    shutil.rmtree(f"{ADAPTERS}/{name}", ignore_errors=True)
+    return f"🗑 Deleted adapter {name}. Its training run and dataset are kept."
+
+def export_adapter_zip(name):
+    name = safe_name(name); d = f"{ADAPTERS}/{name}/final"
+    if not os.path.exists(f"{d}/adapter_config.json"): raise ValueError("No such adapter.")
+    work = os.path.dirname(RUNS); out = f"{work}/{name}-adapter.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(os.listdir(d)):
+            if os.path.isfile(f"{d}/{f}"): z.write(f"{d}/{f}", f"{name}/{f}")
+    return out
+
+def training_estimate(name, steps):
+    """Warnings about the data, and a time estimate ONLY from speed measured on this machine in an earlier run (never guessed)."""
+    entries = load_entries(safe_name(name)); mins = sum(e.get("dur", 0) for e in entries) / 60
+    warnings = []
+    if not entries: warnings.append("No dataset with that name yet.")
+    elif mins < 10: warnings.append(f"Only {mins:.1f} min of speech — under ~10 min a LoRA usually overfits or changes nothing; aim for 15+.")
+    flagged = dataset_flags(name)["flagged"] if entries else 0
+    if entries and flagged > 0.25 * len(entries): warnings.append(f"{flagged} of {len(entries)} clips are flagged — review them first.")
+    measured = None
+    for p in sorted(glob.glob(f"{RUNS}/*/train_meta.json"), key=os.path.getmtime, reverse=True):
+        try: sps = json.load(open(p)).get("sec_per_step")
+        except (OSError, ValueError): continue
+        if sps: measured = sps; break
+    eta = round(measured * int(steps) / 60, 1) if measured else None
+    return {"data_minutes": round(mins, 1), "clips": len(entries), "warnings": warnings, "sec_per_step": measured, "eta_minutes": eta,
+            "eta_note": "from your last training run on this machine" if eta else "no earlier run to measure from — the first run will show a live estimate after a few steps"}
 
 def evaluate_checkpoints(name, n_sent):
     """Score base model + every checkpoint on held-out test sentences (word error + voice match);

@@ -1,8 +1,10 @@
 """Command line.
 
     python -m voice_cloner app   [--home DIR] [--share] [--port 7860]
+    python -m voice_cloner api   [--host 127.0.0.1] [--port 8000]      (backend for the Next.js studio in web/)
     python -m voice_cloner say   --voice NAME --text "..." [--lang ur|en] [--out out.wav]
     python -m voice_cloner say   --ref clip.wav --file script.txt --quality Draft
+    python -m voice_cloner say   --voice NAME --text "..." --model "Urdu fine-tune" [--no-fallback]
     python -m voice_cloner selftest
 """
 import argparse, os, shutil, sys
@@ -13,6 +15,15 @@ def _quality(name):
     for q in QUALITY:
         if q.lower().startswith(name.lower()): return q
     raise SystemExit(f"--quality must be one of: {', '.join(q.split(' ')[0] for q in QUALITY)}")
+
+
+def _model(name):
+    from .engine import MODELS, AUTO
+    if not name: return AUTO
+    hits = [k for k in MODELS if name.lower() in k.lower()]
+    if len(hits) == 1: return hits[0]
+    if "/" in name or os.path.exists(name): return name          # a Hugging Face id or a local checkpoint
+    raise SystemExit(f"--model must match one of: {'; '.join(MODELS)} (or be a Hugging Face id / local path)")
 
 
 def main(argv=None):
@@ -26,6 +37,10 @@ def main(argv=None):
     a.add_argument("--host", default=None, help="e.g. 0.0.0.0 to allow other devices on your network")
     a.add_argument("--port", type=int, default=None)
 
+    b = sub.add_parser("api", help="start the HTTP API (FastAPI) used by the Next.js studio")
+    b.add_argument("--host", default="127.0.0.1", help="keep 127.0.0.1: the API has no login")
+    b.add_argument("--port", type=int, default=8000)
+
     s = sub.add_parser("say", help="render a script to an audio file")
     who = s.add_mutually_exclusive_group(required=True)
     who.add_argument("--voice", help="name of a saved voice")
@@ -37,6 +52,8 @@ def main(argv=None):
     s.add_argument("--adapter", default=None, help="name of a trained adapter")
     s.add_argument("--quality", default="Final", help="Draft | Final | Max")
     s.add_argument("--speed", type=float, default=1.0)
+    s.add_argument("--model", default=None, help="speech model: part of a registered name, a Hugging Face id or a local path (default: auto)")
+    s.add_argument("--no-fallback", action="store_true", help="do not retry weak parts or fall back to other models")
     s.add_argument("--out", default="voice_cloner_output.wav")
 
     sub.add_parser("selftest", help="check GPU, models and accuracy end to end")
@@ -48,12 +65,18 @@ def main(argv=None):
     if args.cmd in (None, "app"):
         from .app import launch
         launch(share=getattr(args, "share", False), server_name=getattr(args, "host", None), server_port=getattr(args, "port", None))
+    elif args.cmd == "api":
+        try: import uvicorn
+        except ImportError: raise SystemExit("The API needs extra packages: pip install -r requirements-api.txt")
+        from .api import app
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     elif args.cmd == "say":
         text = args.text if args.text is not None else open(args.file, encoding="utf-8").read()
         language = {v: k for k, v in engine.LANG.items()}[args.lang]
         wav, files, report, _ = engine.studio_generate(
             args.voice or engine.UPLOAD, args.ref, args.ref_text, text, language,
             args.adapter or engine.BASE_ONLY, _quality(args.quality), True, args.speed, 1.0,
+            _model(args.model), not args.no_fallback,
             progress=lambda frac, desc="": print(f"  {desc}", file=sys.stderr))
         shutil.copy(wav, args.out)
         for f in files: shutil.copy(f, os.path.splitext(args.out)[0] + os.path.splitext(f)[1])

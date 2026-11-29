@@ -65,14 +65,19 @@ class FakePrompt:
 class FakeOmniVoice:
     sampling_rate = 24000
     calls = []
+    loaded = []          # ids passed to from_pretrained, in order
+    fail_ids = set()     # ids that should fail to load
     @classmethod
-    def from_pretrained(cls, *a, **k): return cls()
+    def from_pretrained(cls, *a, **k):
+        if a and a[0] in cls.fail_ids: raise OSError(f"cannot load {a[0]}")
+        cls.loaded.append(a[0] if a else None); inst = cls(); inst.model_id = a[0] if a else None; return inst
     def create_voice_clone_prompt(self, ref_audio, ref_text=None, **k): return FakePrompt(ref_text)
     def generate(self, text, language=None, speed=None, voice_clone_prompt=None, ref_audio=None, ref_text=None, **kw):
         texts = text if isinstance(text, list) else [text]
         speeds = speed if isinstance(speed, list) else [speed] * len(texts)
         assert len(speeds) == len(texts), "per-take speed list must match the batch"
-        FakeOmniVoice.calls.append({"n": len(texts), "steps": kw.get("num_step"), "language": language})
+        FakeOmniVoice.calls.append({"n": len(texts), "steps": kw.get("num_step"), "language": language,
+                                    "model": getattr(self, "model_id", None)})
         return [_tone(0.05 * max(len(t), 6)) for t in texts]
 omnivoice = types.ModuleType("omnivoice")
 omnivoice.OmniVoice, omnivoice.VoiceClonePrompt = FakeOmniVoice, FakePrompt

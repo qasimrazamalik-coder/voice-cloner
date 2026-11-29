@@ -20,7 +20,7 @@ def test_studio_generate_and_retake(engine, ref_clip, fake_model):
 def test_draft_quality_is_single_fast_take(engine, ref_clip, fake_model):
     engine.studio_generate(engine.UPLOAD, ref_clip, "", "Quick test.", "English", engine.BASE_ONLY,
                            "Draft — fast preview", False, 1.0, 1.0)
-    assert fake_model.calls[-1] == {"n": 1, "steps": 16, "language": "en"}
+    assert {k: fake_model.calls[-1][k] for k in ("n", "steps", "language")} == {"n": 1, "steps": 16, "language": "en"}
 
 
 def test_empty_script_is_a_clear_error(engine, ref_clip):

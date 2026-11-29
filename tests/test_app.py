@@ -33,6 +33,24 @@ def test_errors_become_toasts_not_crashes(built_app, engine):
     assert len(out) == 5 and any("script" in w for w in gr.WARNINGS)
 
 
+def test_cli_model_flag(engine):
+    import pytest
+    from voice_cloner.__main__ import _model
+    assert _model(None) == engine.AUTO
+    assert "Urdu fine-tune" in _model("urdu fine-tune") and _model("org/custom") == "org/custom"
+    with pytest.raises(SystemExit): _model("nonsense")
+
+
 def test_cli_parses(engine):
     from voice_cloner.__main__ import _quality
     assert _quality("draft").startswith("Draft") and _quality("Max").startswith("Max")
+
+
+def test_cli_api_subcommand_wires_uvicorn(engine, monkeypatch):
+    import sys, types
+    from voice_cloner import __main__ as cli
+    seen = {}
+    fake = types.ModuleType("uvicorn"); fake.run = lambda app, **kw: seen.update(app=app, **kw)
+    monkeypatch.setitem(sys.modules, "uvicorn", fake)
+    cli.main(["api", "--port", "8123"])
+    assert seen["port"] == 8123 and seen["host"] == "127.0.0.1" and seen["app"].title == "Voice Cloner API"

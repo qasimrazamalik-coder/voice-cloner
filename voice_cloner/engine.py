@@ -15,7 +15,31 @@ SR = 24000
 BASE_ONLY = "None (base model)"
 UPLOAD = "— use the clip I upload —"
 LANG = {"Urdu": "ur", "English": "en"}
-MODEL_ID = os.environ.get("VOICE_CLONER_MODEL", "k2-fsa/OmniVoice")
+MODEL_ID = os.environ.get("VOICE_CLONER_MODEL", "k2-fsa/OmniVoice")   # base model; trained adapters are tied to it
+AUTO = "Auto — best model, with fallbacks"
+# Selectable speech models. The first one that supports the language is the default; the rest are fallbacks.
+# Add your own: VOICE_CLONER_EXTRA_MODELS="My model=org/repo,Other=/path/to/checkpoint"
+MODELS = {
+    "OmniVoice — base (600+ languages)": {"id": MODEL_ID, "langs": ("ur", "en")},
+    "OmniVoice — Urdu fine-tune (community, 3 h)": {"id": "mlwithabdullah/omnivoice-urdu-3h", "langs": ("ur", "en")},
+}
+for _item in filter(None, (os.environ.get("VOICE_CLONER_EXTRA_MODELS") or "").split(",")):
+    if "=" in _item:
+        _label, _id = (x.strip() for x in _item.split("=", 1))
+        if _label and _id: MODELS[_label] = {"id": _id, "langs": ("ur", "en")}
+
+def model_id(choice=None):
+    """Registry label or raw Hugging Face id / local path → the id to load."""
+    if choice in (None, "", AUTO): return MODEL_ID
+    return MODELS[choice]["id"] if choice in MODELS else choice
+
+def model_chain(choice=AUTO, lang="ur", adapter="None (base model)", fallback=True):
+    """Ordered model ids to try for one render: the chosen model first, then (if ``fallback``) every other
+    registered model that supports the language. A trained adapter only fits the model it was trained on."""
+    if adapter != "None (base model)": return [MODEL_ID]
+    pool = [m["id"] for m in MODELS.values() if lang in m["langs"]]
+    first = pool[0] if choice in (None, "", AUTO) and pool else model_id(choice)
+    return list(dict.fromkeys([first] + (pool if fallback else [])))
 
 # ═════════════ storage ═════════════
 HOME = VOICES = ADAPTERS = DATASETS = HISTORY = RUNS = TOKS = PRON_FILE = None
@@ -35,29 +59,43 @@ def configure(home=None, work_dir=None):
 configure()
 
 # ═════════════ models: loaded lazily, freed before training ═════════════
-M = {"tts": None, "adapter": BASE_ONLY, "asr": None, "asr_failed": False, "spk": None, "spk_fe": None, "spk_failed": False}
+M = {"tts": None, "model": None, "adapter": BASE_ONLY, "asr": None, "asr_failed": False, "spk": None, "spk_fe": None, "spk_failed": False}
 
 def free_models(keep_judges=False):
-    M["tts"] = None; M["adapter"] = BASE_ONLY
+    M["tts"] = None; M["model"] = None; M["adapter"] = BASE_ONLY
     if not keep_judges: M["asr"] = None; M["spk"] = M["spk_fe"] = None
     gc.collect()
     if torch.cuda.is_available(): torch.cuda.empty_cache()
 
-def get_tts(adapter=BASE_ONLY, adapter_path=None):
-    # adapter = name of a saved adapter, or adapter_path = any LoRA checkpoint directory
+def get_tts(adapter=BASE_ONLY, adapter_path=None, model=None):
+    # adapter = name of a saved adapter, or adapter_path = any LoRA checkpoint directory;
+    # model = registry label / Hugging Face id / local path (default: the base model)
     from omnivoice import OmniVoice
+    mid = model_id(model)
     key = adapter_path or adapter
-    if M["tts"] is not None and M["adapter"] == key: return M["tts"]
+    if key != BASE_ONLY and mid != MODEL_ID:
+        raise ValueError("A trained adapter only works with the base model it was trained on — pick the base model or no adapter.")
+    if M["tts"] is not None and M["adapter"] == key and M["model"] == mid: return M["tts"]
     M["tts"] = None; gc.collect(); torch.cuda.empty_cache()
-    m = OmniVoice.from_pretrained(MODEL_ID, device_map=DEVICE, dtype=DTYPE)
+    m = OmniVoice.from_pretrained(mid, device_map=DEVICE, dtype=DTYPE)
     path = adapter_path or (f"{ADAPTERS}/{adapter}/final" if adapter != BASE_ONLY else None)
     if path:
         from omnivoice.utils.lora import load_lora_adapter
         m = load_lora_adapter(m, path, merge=True)
-    M["tts"], M["adapter"] = m, key
+    M["tts"], M["adapter"], M["model"] = m, key, mid
     global SR
     SR = int(getattr(m, "sampling_rate", None) or getattr(m, "sample_rate", None) or 24000)
     return m
+
+def load_first(chain, adapter=BASE_ONLY):
+    """Load the first model in ``chain`` that works; returns its id. A model that cannot download or load is skipped."""
+    errors = []
+    for mid in chain:
+        try:
+            get_tts(adapter, model=mid); return mid
+        except Exception as e:
+            errors.append(f"{mid}: {str(e)[:100]}"); print("⚠️ model", mid, "could not load:", str(e)[:120])
+    raise RuntimeError("No speech model could be loaded — " + " | ".join(errors))
 
 def get_asr():
     if M["asr"] is not None or M["asr_failed"]: return M["asr"]
@@ -368,23 +406,31 @@ def save_voice(name, ref_audio, ref_text, language, denoise):
     except Exception as e: print("prompt cache skipped:", e)
     return f"✅ Saved **{name}** · {len(y)/sr:.1f}s · “{text[:70]}”"
 
-def resolve_voice(voice_choice, ref_audio, ref_text, lang, denoise):
-    tts = M["tts"]
+def resolve_reference(voice_choice, ref_audio, ref_text, lang, denoise):
+    """Pick the clip + exact words to clone from → (ref_path, ref_text, wav, sr, saved_prompt_path or None)."""
     if voice_choice and voice_choice != UPLOAD:
         d = f"{VOICES}/{voice_choice}"
         y, sr = librosa.load(f"{d}/ref.wav", sr=24000, mono=True)
         txt = open(f"{d}/ref.txt", encoding="utf-8").read().strip() if os.path.exists(f"{d}/ref.txt") else None
-        if os.path.exists(f"{d}/prompt.pt"):
-            try: return {"voice_clone_prompt": _voice_prompt_cls().load(f"{d}/prompt.pt")}, y, sr
-            except Exception as e: print("saved prompt unreadable, rebuilding:", e)
-        return {"voice_clone_prompt": tts.create_voice_clone_prompt(ref_audio=f"{d}/ref.wav", ref_text=txt or None)}, y, sr
+        return f"{d}/ref.wav", txt or None, y, sr, (f"{d}/prompt.pt" if os.path.exists(f"{d}/prompt.pt") else None)
     if not ref_audio: raise ValueError("Pick a saved voice or upload a reference clip.")
     path, y, sr, auto_text = pick_reference(ref_audio, lang, denoise)
-    txt = (ref_text or "").strip() or auto_text or transcribe(y, sr, lang) or None
-    try: return {"voice_clone_prompt": tts.create_voice_clone_prompt(ref_audio=path, ref_text=txt)}, y, sr
+    return path, (ref_text or "").strip() or auto_text or transcribe(y, sr, lang) or None, y, sr, None
+
+def build_voice(tts, path, txt, prompt_path=None, direct_fallback=False):
+    """Voice-clone prompt for the loaded model. A saved prompt is only reused on the base model."""
+    if prompt_path and M["model"] in (None, MODEL_ID):
+        try: return {"voice_clone_prompt": _voice_prompt_cls().load(prompt_path)}
+        except Exception as e: print("saved prompt unreadable, rebuilding:", e)
+    try: return {"voice_clone_prompt": tts.create_voice_clone_prompt(ref_audio=path, ref_text=txt)}
     except Exception as e:
+        if not direct_fallback: raise
         print("prompt build fell back to direct reference:", e)
-        return {"ref_audio": path, "ref_text": txt}, y, sr
+        return {"ref_audio": path, "ref_text": txt}
+
+def resolve_voice(voice_choice, ref_audio, ref_text, lang, denoise):
+    path, txt, y, sr, prompt_path = resolve_reference(voice_choice, ref_audio, ref_text, lang, denoise)
+    return build_voice(M["tts"], path, txt, prompt_path, direct_fallback=not (voice_choice and voice_choice != UPLOAD)), y, sr
 
 # ═════════════ generation ═════════════
 QUALITY = {"Draft — fast preview": (1, 16), "Final — best quality": (3, 32), "Max — slowest, cleanest": (5, 48)}
@@ -406,11 +452,13 @@ def gen_takes(spoken, voice, lang, steps, speed, n):
         outs = [tts.generate(text=spoken, language=lang, speed=s, **voice, **kw)[0] for s in speeds]
     return [_to_np(w) for w in outs]
 
+def take_score(sim, err): return (sim or 0.0) - 1.5 * (err or 0.0)
+
 def judge(wav, spoken, lang, ref_emb):
     emb = speaker_embedding(wav, SR) if ref_emb is not None else None
     sim = float(torch.dot(emb, ref_emb)) if emb is not None else None
     err = cer(spoken, transcribe(wav, SR, lang)) if get_asr() is not None else None
-    return (sim or 0.0) - 1.5 * (err or 0.0), sim, err
+    return take_score(sim, err), sim, err
 
 def best_take(spoken, voice, lang, steps, speed, n, ref_emb, judged=True):
     takes = gen_takes(spoken, voice, lang, steps, speed, n)
@@ -425,16 +473,40 @@ def badge(sim, err):
     if (err is None or err <= 0.05) and (sim is None or sim >= 0.80): return "🟢"
     return "🟡"
 
+def take_with_escalation(spoken, voice, lang, steps, speed, takes, ref_emb):
+    """Best take; if the judges still mark it 🔴, try once more with more takes and more diffusion steps."""
+    wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb)
+    if badge(sim, err) == "🔴" and takes < 5:
+        w2, s2, e2 = best_take(spoken, voice, lang, steps + 16, speed, 5, ref_emb)
+        if take_score(s2, e2) > take_score(sim, err): wav, sim, err = w2, s2, e2
+    return wav, sim, err
+
 # ═════════════ studio session ═════════════
 S = {}
+
+def run_fallbacks(bad):
+    """Redo the 🔴 parts (chunk indices) on the next models in the chain, one model load each; a result is kept
+    only if it scores better than what the part already has."""
+    ref_path, ref_txt, prompt_path = S["ref"]
+    for mid in S["chain"][1:]:
+        if not bad: return
+        try: get_tts(S["adapter"], model=mid)
+        except Exception as e: print("⚠️ fallback model", mid, "could not load:", str(e)[:120]); continue
+        voice = build_voice(M["tts"], ref_path, ref_txt, prompt_path, direct_fallback=True)
+        for i in list(bad):
+            c = S["chunks"][i]
+            wav, sim, err = best_take(c["spoken"], voice, S["lang"], S["steps"], S["speed"], max(S["takes"], 3), S["ref_emb"])
+            if take_score(sim, err) > take_score(c["sim"], c["err"]):
+                c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=mid)
+            if badge(c["sim"], c["err"]) != "🔴": bad.remove(i)
 
 def report_md():
     rows = []
     for i, c in enumerate(S["chunks"]):
         s = f"{c['sim']:.2f}" if c["sim"] is not None else "–"
         e = f"{c['err']*100:.0f}%" if c["err"] is not None else "–"
-        rows.append(f"| {badge(c['sim'], c['err'])} {i+1} | {s} | {e} | {c['text'][:44]}{'…' if len(c['text']) > 44 else ''} |")
-    return ("| part | voice | word err | text |\n|---|---|---|---|\n" + "\n".join(rows) +
+        rows.append(f"| {badge(c['sim'], c['err'])} {i+1} | {s} | {e} | {c.get('model', MODEL_ID).split('/')[-1]} | {c['text'][:44]}{'…' if len(c['text']) > 44 else ''} |")
+    return ("| part | voice | word err | model | text |\n|---|---|---|---|---|\n" + "\n".join(rows) +
             f"\n\n{len(S['chunks'])} part(s) · {S['takes']} take(s) each · 🟢 great · 🟡 ok · 🔴 retake it")
 
 def render():
@@ -446,28 +518,38 @@ def render():
     open(srt_path, "w", encoding="utf-8").write(make_srt([c["text"] for c in S["chunks"]], spans))
     mp3_path = write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
     json.dump({"title": S["title"], "language": S["lang"], "adapter": S["adapter"], "voice": S["voice_name"],
-               "duration": round(len(audio) / SR, 1), "sentences": [c["text"] for c in S["chunks"]]},
+               "duration": round(len(audio) / SR, 1), "sentences": [c["text"] for c in S["chunks"]],
+               "models": sorted({c.get("model", MODEL_ID) for c in S["chunks"]})},
               open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
     return wav_path, [p for p in (mp3_path, srt_path) if p]
 
-def studio_generate(voice_choice, ref_audio, ref_text, text, language, adapter, quality, denoise, speed, pause_scale, progress=None):
+def studio_generate(voice_choice, ref_audio, ref_text, text, language, adapter, quality, denoise, speed, pause_scale,
+                    model=AUTO, fallback=True, progress=None):
     if not text or not text.strip(): raise ValueError("Type a script first.")
     parts = split_script(text)
     if not parts: raise ValueError("The script has no speakable text.")
     lang = LANG[language]; takes, steps = QUALITY[quality]
     if progress: progress(0.02, desc="Loading models…")
-    get_tts(adapter)
-    voice, ref_wav, ref_sr = resolve_voice(voice_choice, ref_audio, ref_text, lang, denoise)
+    chain = model_chain(model, lang, adapter, fallback)
+    chain = chain[chain.index(load_first(chain, adapter)):]
+    ref_path, ref_txt, ref_wav, ref_sr, prompt_path = resolve_reference(voice_choice, ref_audio, ref_text, lang, denoise)
+    voice = build_voice(M["tts"], ref_path, ref_txt, prompt_path, direct_fallback=voice_choice in (None, "", UPLOAD))
     ref_emb = speaker_embedding(ref_wav, ref_sr)
     pron = load_pron()
     S.clear(); S.update(voice=voice, ref_emb=ref_emb, lang=lang, steps=steps, speed=speed, takes=takes, adapter=adapter,
+                        chain=chain, fallback=fallback, ref=(ref_path, ref_txt, prompt_path),
                         pause_scale=pause_scale, pron=pron, chunks=[], stamp=new_stamp(),
                         title=re.sub(r"\s+", " ", text.strip())[:40], voice_name=voice_choice if voice_choice != UPLOAD else "uploaded clip")
     for i, (chunk, pause) in enumerate(parts):
         if progress: progress((i + 0.5) / len(parts), desc=f"Sentence {i+1}/{len(parts)} · {takes} take(s)")
         spoken = prepare_text(chunk, lang, pron)
-        wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb)
-        S["chunks"].append({"text": chunk, "spoken": spoken, "pause": pause, "wav": tidy_chunk(wav, SR), "sim": sim, "err": err})
+        wav, sim, err = (take_with_escalation if fallback and takes > 1 else best_take)(spoken, voice, lang, steps, speed, takes, ref_emb)
+        S["chunks"].append({"text": chunk, "spoken": spoken, "pause": pause, "wav": tidy_chunk(wav, SR), "sim": sim, "err": err,
+                            "model": chain[0]})
+    bad = [i for i, c in enumerate(S["chunks"]) if badge(c["sim"], c["err"]) == "🔴"]
+    if fallback and bad and len(chain) > 1:
+        if progress: progress(0.95, desc=f"Retrying {len(bad)} weak part(s) on fallback models…")
+        run_fallbacks(bad)
     wav_path, downloads = render()
     return wav_path, downloads, report_md(), [str(i + 1) for i in range(len(S["chunks"]))]
 
@@ -476,11 +558,12 @@ def studio_retake(idx, new_text, progress=None):
     if not idx: raise ValueError("Choose a sentence number.")
     c = S["chunks"][int(idx) - 1]
     if new_text and new_text.strip(): c["text"] = new_text.strip()
-    get_tts(S["adapter"])
+    get_tts(S["adapter"], model=S["chain"][0])
     c["spoken"] = prepare_text(c["text"], S["lang"], S["pron"])
     if progress: progress(0.3, desc=f"Retaking sentence {idx}…")
     wav, sim, err = best_take(c["spoken"], S["voice"], S["lang"], S["steps"], S["speed"], max(S["takes"], 3), S["ref_emb"])
-    c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err)
+    c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=S["chain"][0])
+    if S["fallback"] and badge(sim, err) == "🔴" and len(S["chain"]) > 1: run_fallbacks([int(idx) - 1])
     wav_path, downloads = render()
     return wav_path, downloads, report_md(), (SR, to_int16(c["wav"]))
 
@@ -499,13 +582,13 @@ def _stream_text(text, lang, voice, fast, speed=1.0):
         wav = np.clip(wav * min(target / rms, 3.0), -0.98, 0.98)
         yield (SR, to_int16(np.concatenate([wav, np.zeros(int(SR * pause), np.float32)])))
 
-def live_tts(voice_choice, ref_audio, ref_text, text, language, adapter, denoise, fast):
+def live_tts(voice_choice, ref_audio, ref_text, text, language, adapter, denoise, fast, model=AUTO):
     if not text or not text.strip(): raise ValueError("Type something to speak.")
-    get_tts(adapter); lang = LANG[language]
+    lang = LANG[language]; load_first(model_chain(model, lang, adapter), adapter)
     voice, _, _ = resolve_voice(voice_choice, ref_audio, ref_text, lang, denoise)
     yield from _stream_text(text, lang, voice, fast)
 
-def speak_to_clone(mic, voice_choice, ref_audio, ref_text, in_lang, out_mode, adapter, denoise, fast):
+def speak_to_clone(mic, voice_choice, ref_audio, ref_text, in_lang, out_mode, adapter, denoise, fast, model=AUTO):
     if not mic: raise ValueError("Record yourself first (press the mic, speak, stop).")
     if get_asr() is None: raise ValueError("Speech recognition is unavailable in this session.")
     y, sr = librosa.load(mic, sr=16000, mono=True)
@@ -524,7 +607,7 @@ def speak_to_clone(mic, voice_choice, ref_audio, ref_text, in_lang, out_mode, ad
     said = " ".join(s[2] for s in segs).strip()
     if not said: raise ValueError("I couldn't hear any speech — try again a little closer to the mic.")
     yield f"🗣️ **Heard:** {said}", None
-    get_tts(adapter)
+    load_first(model_chain(model, out_lang, adapter), adapter)
     voice, _, _ = resolve_voice(voice_choice, ref_audio, ref_text, out_lang, denoise)
     for chunk in _stream_text(said, out_lang, voice, fast):
         yield f"🗣️ **Heard:** {said}", chunk
@@ -579,7 +662,8 @@ def split_batch(text):
     parts = re.split(r"^\s*(?:-{3,}|={3,})\s*$", (text or "").strip(), flags=re.M)
     return [p.strip() for p in parts if p.strip()]
 
-def batch_render(scripts_text, scripts_file, voice_choice, ref_audio, ref_text, language, adapter, quality, denoise, speed, pause_scale, progress=None):
+def batch_render(scripts_text, scripts_file, voice_choice, ref_audio, ref_text, language, adapter, quality, denoise, speed, pause_scale,
+                 model=AUTO, fallback=True, progress=None):
     text = scripts_text or ""
     if scripts_file:
         path = scripts_file if isinstance(scripts_file, str) else getattr(scripts_file, "name", "")
@@ -591,7 +675,7 @@ def batch_render(scripts_text, scripts_file, voice_choice, ref_audio, ref_text, 
         for i, script in enumerate(scripts, 1):
             if progress: progress((i - 1) / len(scripts), desc=f"Script {i}/{len(scripts)}")
             wav, downloads, _, _ = studio_generate(voice_choice, ref_audio, ref_text, script, language, adapter,
-                                                   quality, denoise, speed, pause_scale, progress=None)
+                                                   quality, denoise, speed, pause_scale, model, fallback, progress=None)
             base = f"{i:02d}_" + (safe_name(script[:24]) or "script")
             for p in [wav] + downloads: z.write(p, base + os.path.splitext(p)[1])
             worst = max((("🟢", "🟡", "🔴", "⚪").index(badge(c["sim"], c["err"])) for c in S["chunks"]), default=3)

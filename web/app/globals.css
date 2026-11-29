@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #0b0d12;
+  --color-panel: #12151d;
+  --color-raise: #1a1f2b;
+  --color-line: #262c3a;
+  --color-mute: #8791a7;
+  --color-text: #e8ebf3;
+  --color-accent: #7cc4a4;
+  --color-accent-dim: #2c4a3d;
+  --color-warn: #e5b562;
+  --color-bad: #e5736b;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-urdu: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Alvi Nastaleeq", "Noto Naskh Arabic", "Segoe UI", Tahoma, serif;
+}
+
+html, body { background: var(--color-ink); color: var(--color-text); font-family: var(--font-sans); }
+body { min-height: 100vh; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--color-accent-dim); }
+.urdu { font-family: var(--font-urdu); line-height: 2.1; font-size: 1.15rem; }
+input, select, textarea { color-scheme: dark; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

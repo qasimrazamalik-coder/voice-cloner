@@ -24,7 +24,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "numpy", "pandas"]
+api = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
+test = ["pytest>=8", "numpy", "pandas", "fastapi>=0.110", "httpx", "python-multipart"]
 
 [project.scripts]
 voice-cloner = "voice_cloner.__main__:main"

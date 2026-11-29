@@ -392,9 +392,11 @@ def srt_time(t):
     h, rem = divmod(int(round(t * 1000)), 3600000); m, rem = divmod(rem, 60000); s, ms = divmod(rem, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
-def make_srt(texts, spans, max_words=6, max_chars=38):
+def make_srt(texts, spans, max_words=6, max_chars=38, prefixes=None):
+    """SRT for parts ``texts`` at ``spans``; ``prefixes`` (optional, one per part, e.g. "[Ali] ") goes before every cue of that part."""
     cues = []
-    for text, (a, b) in zip(texts, spans):
+    for k, (text, (a, b)) in enumerate(zip(texts, spans)):
+        pre = prefixes[k] if prefixes else ""
         groups, cur = [], []
         for w in text.split():
             if cur and (len(cur) >= max_words or len(" ".join(cur + [w])) > max_chars): groups.append(cur); cur = []
@@ -402,14 +404,17 @@ def make_srt(texts, spans, max_words=6, max_chars=38):
         if cur: groups.append(cur)
         total = sum(len(" ".join(g)) for g in groups) or 1; t = a
         for g in groups:
-            d = (b - a) * len(" ".join(g)) / total; cues.append((t, t + d, " ".join(g))); t += d
+            d = (b - a) * len(" ".join(g)) / total; cues.append((t, t + d, pre + " ".join(g))); t += d
     return "\n".join(f"{i}\n{srt_time(s)} --> {srt_time(e)}\n{x}\n" for i, (s, e, x) in enumerate(cues, 1))
 
 # ═════════════ voices ═════════════
 def list_voices(): return sorted(d for d in os.listdir(VOICES) if os.path.exists(f"{VOICES}/{d}/ref.wav"))
 def list_adapters():
     return [BASE_ONLY] + sorted(d for d in os.listdir(ADAPTERS) if os.path.exists(f"{ADAPTERS}/{d}/final/adapter_config.json"))
-def list_history(): return sorted((f[:-5] for f in os.listdir(HISTORY) if f.endswith(".json")), reverse=True)
+def history_sort_key(stamp):
+    """Date order for history stamps: a multi-voice render ("multi-<stamp>") sorts by its timestamp, not by its prefix."""
+    return stamp[len("multi-"):] if stamp.startswith("multi-") else stamp
+def list_history(): return sorted((f[:-5] for f in os.listdir(HISTORY) if f.endswith(".json")), key=history_sort_key, reverse=True)
 def safe_name(s): return re.sub(r"[^\w\-]+", "_", (s or "").strip()).strip("_")
 
 def _voice_prompt_cls():
@@ -463,6 +468,50 @@ def resolve_voice(voice_choice, ref_audio, ref_text, lang, denoise):
 QUALITY = {"Draft — fast preview": (1, 16), "Final — best quality": (3, 32), "Max — slowest, cleanest": (5, 48)}
 STYLE = {"Natural": (1.00, 1.00), "Reel narration": (1.05, 0.80), "Calm explainer": (0.95, 1.20), "Energetic": (1.10, 0.70)}
 TAKE_SPEEDS = (1.00, 0.97, 1.03, 0.95, 1.05)
+
+# Generation knobs a caller may override per render. Only what the pipeline really passes to OmniVoice / uses itself:
+# takes = batch size of gen_takes (one speed per take, so at most len(TAKE_SPEEDS)), steps = OmniVoice ``num_step``,
+# escalate = take_with_escalation instead of best_take, split_retry = its split-in-two stage.
+# "default": None means "follow the quality preset" (see "by_quality") or, for escalate, the Auto-fix (fallback) switch.
+ADVANCED = {
+    "takes": {"type": "int", "min": 1, "max": len(TAKE_SPEEDS), "step": 1, "default": None,
+              "by_quality": {q: v[0] for q, v in QUALITY.items()}, "label": "Takes per sentence",
+              "help": "How many versions of each sentence are rendered in one batch; the judges keep the best. More = better odds, slower. "
+                      "Empty = follow the quality preset."},
+    "steps": {"type": "int", "min": 8, "max": 64, "step": 4, "default": None,
+              "by_quality": {q: v[1] for q, v in QUALITY.items()}, "label": "Diffusion steps",
+              "help": "OmniVoice refinement steps per take (num_step). More = cleaner audio, slower. Empty = follow the quality preset."},
+    "escalate": {"type": "bool", "default": None, "label": "Retry weak sentences",
+                 "help": "When a sentence is judged 🔴, render it again with 5 takes and +16 steps, then try it split in two. "
+                         "Empty = on when Auto-fix is on and takes > 1 (today's behaviour)."},
+    "split_retry": {"type": "bool", "default": True, "label": "Split stubborn sentences",
+                    "help": "Last retry stage: render a still-🔴 sentence as two halves joined by a short breath, kept only if it scores better. "
+                            "Only used when retries run."},
+}
+
+def check_advanced(advanced):
+    """Validate an ``advanced`` overrides dict → a clean dict with only known, in-range, non-None keys. Raises ValueError."""
+    out = {}
+    for k, v in (advanced or {}).items():
+        if v is None: continue
+        spec = ADVANCED.get(k)
+        if spec is None: raise ValueError(f"Unknown advanced setting {k!r} — use one of {list(ADVANCED)}")
+        if spec["type"] == "bool":
+            if not isinstance(v, bool): raise ValueError(f"{k} must be true or false")
+        else:
+            if isinstance(v, bool) or not isinstance(v, int) or not spec["min"] <= v <= spec["max"]:
+                raise ValueError(f"{k} must be a whole number from {spec['min']} to {spec['max']}")
+        out[k] = v
+    return out
+
+def gen_settings(quality, fallback=True, advanced=None):
+    """(takes, steps, escalate, split_retry) for one render: the quality preset, with any ``advanced`` overrides applied.
+    With no overrides this is exactly the preset and today's rule (retries when Auto-fix is on and takes > 1)."""
+    adv = check_advanced(advanced)
+    takes, steps = QUALITY[quality]
+    takes, steps = adv.get("takes", takes), adv.get("steps", steps)
+    escalate = adv["escalate"] if "escalate" in adv else bool(fallback and takes > 1)
+    return takes, steps, escalate, adv.get("split_retry", True)
 
 def _to_np(w):
     if torch.is_tensor(w): w = w.detach().float().cpu().numpy()
@@ -540,15 +589,15 @@ def split_retry(spoken, voice, lang, steps, speed, takes, ref_emb):
     heard = HEARD.pop(id(joined), (None, None))[1]; HEARD.clear()
     return joined, sim, err, heard
 
-def take_with_escalation(spoken, voice, lang, steps, speed, takes, ref_emb):
-    """Best take; if the judges still mark it 🔴: (1) more takes and more diffusion steps, (2) the sentence split in two.
-    Each step is kept only if it scores better. The winner's heard-text is left for pop_heard()."""
+def take_with_escalation(spoken, voice, lang, steps, speed, takes, ref_emb, split=True):
+    """Best take; if the judges still mark it 🔴: (1) more takes and more diffusion steps, (2) the sentence split in two
+    (skipped when ``split`` is False). Each step is kept only if it scores better. The winner's heard-text is left for pop_heard()."""
     global _last_heard
     wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb); heard = pop_heard()
     if badge(sim, err) == "🔴" and takes < 5:
         w2, s2, e2 = best_take(spoken, voice, lang, steps + 16, speed, 5, ref_emb); h2 = pop_heard()
         if take_score(s2, e2) > take_score(sim, err): wav, sim, err, heard = w2, s2, e2, h2
-    if badge(sim, err) == "🔴":
+    if split and badge(sim, err) == "🔴":
         r = split_retry(spoken, voice, lang, steps + 16, speed, 3, ref_emb)
         if r and take_score(r[1], r[2]) > take_score(sim, err): wav, sim, err, heard = r
     _last_heard = heard
@@ -600,11 +649,11 @@ def render():
     return wav_path, [p for p in (mp3_path, srt_path) if p]
 
 def studio_generate(voice_choice, ref_audio, ref_text, text, language, adapter, quality, denoise, speed, pause_scale,
-                    model=AUTO, fallback=True, progress=None):
+                    model=AUTO, fallback=True, progress=None, advanced=None):
     if not text or not text.strip(): raise ValueError("Type a script first.")
     parts = split_script(text)
     if not parts: raise ValueError("The script has no speakable text.")
-    lang = LANG[language]; takes, steps = QUALITY[quality]
+    lang = LANG[language]; takes, steps, escalate, split = gen_settings(quality, fallback, advanced)
     if progress: progress(0.02, desc="Loading models…")
     chain = model_chain(model, lang, adapter, fallback)
     chain = chain[chain.index(load_first(chain, adapter)):]
@@ -619,7 +668,8 @@ def studio_generate(voice_choice, ref_audio, ref_text, text, language, adapter, 
     for i, (chunk, pause) in enumerate(parts):
         if progress: progress((i + 0.5) / len(parts), desc=f"Sentence {i+1}/{len(parts)} · {takes} take(s)")
         spoken = prepare_text(chunk, lang, pron)
-        wav, sim, err = (take_with_escalation if fallback and takes > 1 else best_take)(spoken, voice, lang, steps, speed, takes, ref_emb)
+        if escalate: wav, sim, err = take_with_escalation(spoken, voice, lang, steps, speed, takes, ref_emb, split=split)
+        else: wav, sim, err = best_take(spoken, voice, lang, steps, speed, takes, ref_emb)
         S["chunks"].append({"text": chunk, "spoken": spoken, "pause": pause, "wav": tidy_chunk(wav, SR), "sim": sim, "err": err,
                             "model": chain[0], "heard": pop_heard()})
     bad = [i for i, c in enumerate(S["chunks"]) if badge(c["sim"], c["err"]) == "🔴"]
@@ -739,7 +789,7 @@ def split_batch(text):
     return [p.strip() for p in parts if p.strip()]
 
 def batch_render(scripts_text, scripts_file, voice_choice, ref_audio, ref_text, language, adapter, quality, denoise, speed, pause_scale,
-                 model=AUTO, fallback=True, progress=None):
+                 model=AUTO, fallback=True, progress=None, advanced=None):
     text = scripts_text or ""
     if scripts_file:
         path = scripts_file if isinstance(scripts_file, str) else getattr(scripts_file, "name", "")
@@ -751,13 +801,222 @@ def batch_render(scripts_text, scripts_file, voice_choice, ref_audio, ref_text, 
         for i, script in enumerate(scripts, 1):
             if progress: progress((i - 1) / len(scripts), desc=f"Script {i}/{len(scripts)}")
             wav, downloads, _, _ = studio_generate(voice_choice, ref_audio, ref_text, script, language, adapter,
-                                                   quality, denoise, speed, pause_scale, model, fallback, progress=None)
+                                                   quality, denoise, speed, pause_scale, model, fallback, progress=None, advanced=advanced)
             base = f"{i:02d}_" + (safe_name(script[:24]) or "script")
             for p in [wav] + downloads: z.write(p, base + os.path.splitext(p)[1])
             worst = max((("🟢", "🟡", "🔴", "⚪").index(badge(c["sim"], c["err"])) for c in S["chunks"]), default=3)
             one_line = re.sub(r"\s+", " ", script)[:50]
             rows.append(f"| {i} | {('🟢', '🟡', '🔴', '⚪')[worst]} | {len(S['chunks'])} | {one_line} |")
     return zpath, "| # | worst part | parts | script |\n|---|---|---|---|\n" + "\n".join(rows) + f"\n\n✅ {len(scripts)} script(s) → one zip (WAV + MP3 + SRT each)"
+
+# ═════════════ multi-voice: one text in several voices, or a dialogue ═════════════
+MULTI_MAX_VOICES, MULTI_MAX_LINES = 8, 200
+MULTI_LIMITS = {"max_voices": MULTI_MAX_VOICES, "sim_text_chars": 5000, "sim_total_chars": 40000,
+                "max_lines": MULTI_MAX_LINES, "line_chars": 2000, "dialogue_total_chars": 20000}
+MULTI_KEEP = 50                    # newest multi output folders kept; older ones go unless a history entry still uses them
+MULTI_FILE_RE = re.compile(r"[\w\-]{1,120}\.(?:wav|mp3|srt|txt|zip)")
+
+def multi_dir(stamp=None):
+    """Folder holding every file of one multi-voice render (``HOME/multi/<stamp>``)."""
+    d = os.path.join(HOME, "multi")
+    return os.path.join(d, stamp) if stamp else d
+
+def prune_multi(keep=None):
+    """Delete multi output folders older than the newest ``keep``, except those a history entry (``HISTORY/<stamp>.json``) still uses.
+    Returns the removed stamps."""
+    keep = MULTI_KEEP if keep is None else keep
+    root = multi_dir()
+    if not os.path.isdir(root): return []
+    stamps = sorted((d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))), key=history_sort_key, reverse=True)
+    removed = []
+    for st in stamps[keep:]:
+        if os.path.exists(f"{HISTORY}/{st}.json"): continue
+        shutil.rmtree(os.path.join(root, st), ignore_errors=True); removed.append(st)
+    return removed
+
+def mix_tracks(tracks, sr):
+    """All tracks playing at once: padded to the longest, summed, then mastered (loudness + peak cap) so it never clips."""
+    out = np.zeros(max(len(t) for t in tracks), dtype=np.float32)
+    for t in tracks: out[: len(t)] += np.asarray(t, dtype=np.float32)
+    return master(out, sr)
+
+def _multi_setup(language, adapter, quality, model, fallback, advanced, speed):
+    lang = LANG[language]
+    takes, steps, escalate, split = gen_settings(quality, fallback, advanced)
+    chain = model_chain(model, lang, adapter, fallback)
+    chain = chain[chain.index(load_first(chain, adapter)):]
+    return {"lang": lang, "takes": takes, "steps": steps, "escalate": escalate, "split": split, "chain": chain,
+            "adapter": adapter, "fallback": fallback, "speed": speed, "pron": load_pron()}
+
+def _multi_voices(names, g):
+    """Reference clip, clone prompt and speaker embedding for every voice, built once on the loaded model."""
+    have, out = set(list_voices()), {}
+    for n in names:
+        if n in out: continue
+        if n not in have: raise ValueError(f"No saved voice called {n!r}.")
+        ref_path, ref_txt, ref_wav, ref_sr, prompt_path = resolve_reference(n, None, "", g["lang"], False)
+        out[n] = {"ref": (ref_path, ref_txt, prompt_path), "voice": build_voice(M["tts"], ref_path, ref_txt, prompt_path),
+                  "emb": speaker_embedding(ref_wav, ref_sr)}
+    return out
+
+def _multi_take(chunk, pause, v, g):
+    spoken = prepare_text(chunk, g["lang"], g["pron"])
+    args = (spoken, v["voice"], g["lang"], g["steps"], g["speed"], g["takes"], v["emb"])
+    wav, sim, err = take_with_escalation(*args, split=g["split"]) if g["escalate"] else best_take(*args)
+    return {"text": chunk, "spoken": spoken, "pause": pause, "wav": tidy_chunk(wav, SR), "sim": sim, "err": err,
+            "model": g["chain"][0], "heard": pop_heard()}
+
+def _multi_fallbacks(groups, V, g, progress=None):
+    """Like run_fallbacks(): 🔴 parts are redone on the next models in the chain (one model load each), kept only if better.
+    ``progress`` is called before each model and each part, so a cancel takes effect here too."""
+    bad = [(n, c) for n, items in groups for c in items if badge(c["sim"], c["err"]) == "🔴"]
+    if not (g["fallback"] and bad and len(g["chain"]) > 1): return
+    for mid in g["chain"][1:]:
+        if not bad: return
+        if progress: progress(0.92, desc=f"Retrying {len(bad)} weak part(s) on {mid.split('/')[-1]}…")
+        try: get_tts(g["adapter"], model=mid)
+        except Exception as e: print("⚠️ fallback model", mid, "could not load:", str(e)[:120]); continue
+        built = {}
+        for n, c in bad:
+            if progress: progress(0.92, desc=f"Retrying a weak part · {n}")
+            if n not in built: built[n] = build_voice(M["tts"], *V[n]["ref"], direct_fallback=True)
+            wav, sim, err = best_take(c["spoken"], built[n], g["lang"], g["steps"], g["speed"], max(g["takes"], 3), V[n]["emb"])
+            heard = pop_heard()
+            if take_score(sim, err) > take_score(c["sim"], c["err"]):
+                c.update(wav=tidy_chunk(wav, SR), sim=sim, err=err, model=mid, heard=heard)
+        bad = [(n, c) for n, c in bad if badge(c["sim"], c["err"]) == "🔴"]
+
+def _multi_summary(items):
+    """Worst-case score of several parts: lowest voice match, highest word error, and the badge of that pair."""
+    sims = [c["sim"] for c in items if c["sim"] is not None]; errs = [c["err"] for c in items if c["err"] is not None]
+    sim = round(float(min(sims)), 3) if sims else None; err = round(float(max(errs)), 3) if errs else None
+    return sim, err, badge(sim, err)
+
+def _multi_write(audio, base, out):
+    """WAV (+ MP3 when this soundfile build supports it) in ``out`` → {"wav": file name, "mp3"?: file name}."""
+    sf.write(os.path.join(out, base + ".wav"), audio, SR, subtype="PCM_24")
+    files = {"wav": base + ".wav"}
+    if write_mp3(audio, SR, os.path.join(out, base + ".mp3")): files["mp3"] = base + ".mp3"
+    return files
+
+def _multi_history(stamp, audio, meta, srt=None):
+    """Add a multi render to the normal history (same files + json as render()), json written last."""
+    sf.write(f"{HISTORY}/{stamp}.wav", audio, SR, subtype="PCM_24")
+    write_mp3(audio, SR, f"{HISTORY}/{stamp}.mp3")
+    if srt: open(f"{HISTORY}/{stamp}.srt", "w", encoding="utf-8").write(srt)
+    json.dump({**meta, "duration": round(len(audio) / SR, 1)}, open(f"{HISTORY}/{stamp}.json", "w", encoding="utf-8"), ensure_ascii=False)
+
+def _multi_zip(out, stamp):
+    name = f"{stamp}.zip"
+    with zipfile.ZipFile(os.path.join(out, name), "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(os.listdir(out)):
+            if f != name: z.write(os.path.join(out, f), f)
+    return name
+
+def multi_simultaneous(voices, text, language, adapter, quality, denoise, speed, pause_scale, model=AUTO, fallback=True,
+                       mix=False, advanced=None, progress=None):
+    """The same text cloned in every voice (side-by-side comparison); ``mix`` also writes one track with all voices at once.
+    Files go to multi_dir(stamp); the result names them relative to that folder."""
+    voices = list(voices or [])
+    if not 2 <= len(voices) <= MULTI_MAX_VOICES: raise ValueError(f"Pick 2 to {MULTI_MAX_VOICES} voices.")
+    if len(set(voices)) != len(voices): raise ValueError("Each voice can be picked only once.")
+    if not text or not text.strip(): raise ValueError("Type a script first.")
+    if len(voices) * len(text) > MULTI_LIMITS["sim_total_chars"]:
+        raise ValueError(f"Too much work: voices × text length must be at most {MULTI_LIMITS['sim_total_chars']} characters (now {len(voices) * len(text)}).")
+    parts = split_script(text)
+    if not parts: raise ValueError("The script has no speakable text.")
+    if progress: progress(0.02, desc="Loading models…")
+    g = _multi_setup(language, adapter, quality, model, fallback, advanced, speed)
+    V = _multi_voices(voices, g)
+    total, done, groups = len(parts) * len(voices), 0, []
+    for n in voices:
+        items = []
+        for k, (chunk, pause) in enumerate(parts):
+            if progress: progress(0.05 + 0.85 * done / total, desc=f"{n} · sentence {k+1}/{len(parts)} · {g['takes']} take(s)")
+            items.append(_multi_take(chunk, pause, V[n], g)); done += 1
+        groups.append((n, items))
+    if progress: progress(0.92, desc="Retrying weak parts / mastering…")
+    _multi_fallbacks(groups, V, g, progress)
+    if progress: progress(0.95, desc="Writing files…")
+    stamp = "multi-" + new_stamp(); out = multi_dir(stamp); os.makedirs(out, exist_ok=True)
+    try:
+        takes, audios = [], []
+        for i, (n, items) in enumerate(groups, 1):
+            audio = master(assemble([c["wav"] for c in items], [c["pause"] for c in items], SR, pause_scale)[0], SR)
+            audios.append(audio)
+            sim, err, b = _multi_summary(items)
+            takes.append({"voice": n, "files": _multi_write(audio, f"{i:02d}_{safe_name(n) or 'voice'}", out), "sim": sim, "err": err,
+                          "badge": b, "duration": round(len(audio) / SR, 2)})
+        mixed = None
+        if mix:
+            m = mix_tracks(audios, SR); mixed = _multi_write(m, "mix", out)
+            _multi_history(stamp, m, {"title": re.sub(r"\s+", " ", text.strip())[:40], "language": g["lang"], "adapter": adapter,
+                                      "voice": " + ".join(voices), "sentences": [re.sub(r"\s+", " ", text.strip())],
+                                      "spans": [[0.0, round(len(m) / SR, 3)]], "mode": "simultaneous", "speakers": voices,
+                                      "models": sorted({c["model"] for _, it in groups for c in it})})
+        res = {"mode": "simultaneous", "stamp": stamp, "takes": takes, "mix": mixed, "zip": _multi_zip(out, stamp)}
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True); raise
+    prune_multi()
+    return res
+
+def multi_consecutive(lines, language, adapter, quality, denoise, speed, pause_scale, model=AUTO, fallback=True,
+                      gap=0.4, advanced=None, progress=None):
+    """A dialogue: each line spoken by its own voice, in order, ``gap`` seconds apart, mastered as one track.
+    ``lines`` = [{"voice", "text"}] (or (voice, text) pairs). Writes WAV/MP3, an SRT with "[Voice] " cues, a "Voice: text"
+    transcript and one clip per line to multi_dir(stamp), and adds the dialogue to history."""
+    rows = [(l["voice"], l["text"]) if isinstance(l, dict) else tuple(l) for l in (lines or [])]
+    rows = [(str(v), (t or "").strip()) for v, t in rows]
+    if not 1 <= len(rows) <= MULTI_MAX_LINES: raise ValueError(f"A script needs 1 to {MULTI_MAX_LINES} lines.")
+    if not 0 <= float(gap) <= 3: raise ValueError("gap must be between 0 and 3 seconds.")
+    total_chars = sum(len(t) for _, t in rows)
+    if total_chars > MULTI_LIMITS["dialogue_total_chars"]:
+        raise ValueError(f"The dialogue is too long: at most {MULTI_LIMITS['dialogue_total_chars']} characters in total (now {total_chars}).")
+    parts = [split_script(t) for _, t in rows]
+    for i, p in enumerate(parts, 1):
+        if not p: raise ValueError(f"Line {i} has no speakable text.")
+    if progress: progress(0.02, desc="Loading models…")
+    g = _multi_setup(language, adapter, quality, model, fallback, advanced, speed)
+    V = _multi_voices([v for v, _ in rows], g)
+    total, done, groups = sum(len(p) for p in parts), 0, []
+    for i, ((n, _), p) in enumerate(zip(rows, parts), 1):
+        items = []
+        for chunk, pause in p:
+            if progress: progress(0.05 + 0.85 * done / total, desc=f"Line {i}/{len(rows)} · {n}")
+            items.append(_multi_take(chunk, pause, V[n], g)); done += 1
+        groups.append((n, items))
+    if progress: progress(0.92, desc="Retrying weak parts / mastering…")
+    _multi_fallbacks(groups, V, g, progress)
+    if progress: progress(0.95, desc="Mastering and writing files…")
+    line_wavs = [assemble([c["wav"] for c in items], [c["pause"] for c in items], SR, pause_scale)[0] for _, items in groups]
+    audio, spans = assemble(line_wavs, [float(gap)] * len(line_wavs), SR)      # also evens out loudness between voices
+    audio = master(audio, SR)
+    stamp = "multi-" + new_stamp(); out = multi_dir(stamp); os.makedirs(out, exist_ok=True)
+    try:
+        texts, names = [t for _, t in rows], [v for v, _ in rows]
+        flat = [re.sub(r"\s+", " ", t) for t in texts]
+        srt = make_srt(flat, spans, prefixes=[f"[{n}] " for n in names])
+        files = _multi_write(audio, "dialogue", out)
+        open(os.path.join(out, "dialogue.srt"), "w", encoding="utf-8").write(srt); files["srt"] = "dialogue.srt"
+        open(os.path.join(out, "dialogue.txt"), "w", encoding="utf-8").write(
+            "\n".join(f"{n}: {t}" for n, t in zip(names, flat)) + "\n"); files["txt"] = "dialogue.txt"
+        out_lines = []
+        for i, ((n, t), (_, items), (a, b)) in enumerate(zip(rows, groups, spans), 1):
+            clip = f"line_{i:03d}_{safe_name(n) or 'voice'}.wav"
+            sf.write(os.path.join(out, clip), audio[int(round(a * SR)): int(round(b * SR))], SR, subtype="PCM_24")
+            sim, err, bd = _multi_summary(items)
+            out_lines.append({"index": i, "voice": n, "text": t, "sim": sim, "err": err, "badge": bd,
+                              "start": round(float(a), 3), "end": round(float(b), 3), "file": clip})
+        _multi_history(stamp, audio, {"title": re.sub(r"\s+", " ", " ".join(texts))[:40], "language": g["lang"], "adapter": adapter,
+                                      "voice": ", ".join(dict.fromkeys(names)), "sentences": texts,
+                                      "spans": [[round(float(a), 3), round(float(b), 3)] for a, b in spans],
+                                      "mode": "consecutive", "speakers": names,
+                                      "models": sorted({c["model"] for _, it in groups for c in it})}, srt)
+        res = {"mode": "consecutive", "stamp": stamp, "lines": out_lines, "files": files, "zip": _multi_zip(out, stamp)}
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True); raise
+    prune_multi()
+    return res
 
 # ═════════════ compare / history / diagnostics ═════════════
 def compare(voice_choice, ref_audio, ref_text, sentence, language, adapter, denoise, progress=None):

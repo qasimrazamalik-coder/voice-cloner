@@ -16,7 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from . import __version__
 from . import engine as E
@@ -219,9 +221,34 @@ def history_files(stamp):
     return {ext: f"/api/history/{stamp}/{ext}" for ext in ("wav", "mp3", "srt") if os.path.exists(f"{E.HISTORY}/{stamp}.{ext}")}
 
 
+def multi_url(stamp, name): return f"/api/multi/{stamp}/{name}"
+
+
+def multi_payload(res):
+    """Engine multi result (file names relative to its folder) → the same dict with fetchable URLs."""
+    stamp = res["stamp"]
+    urls = lambda files: {k: multi_url(stamp, v) for k, v in files.items()}
+    out = {**res, "zip": multi_url(stamp, res["zip"])}
+    if res["mode"] == "simultaneous":
+        out["takes"] = [{**t, "files": urls(t["files"])} for t in res["takes"]]
+        out["mix"] = urls(res["mix"]) if res.get("mix") else None
+    else:
+        out["files"] = urls(res["files"])
+        out["lines"] = [{**l, "file": multi_url(stamp, l["file"])} for l in res["lines"]]
+    return out
+
+
 # ═════════════ request models ═════════════
-class RenderSettings(BaseModel):
-    voice: str
+class Advanced(BaseModel):
+    """Optional generation overrides (see E.ADVANCED / GET /api/status "advanced"). Absent or null = follow the quality preset."""
+    model_config = ConfigDict(extra="forbid")
+    takes: StrictInt | None = Field(None, ge=E.ADVANCED["takes"]["min"], le=E.ADVANCED["takes"]["max"])
+    steps: StrictInt | None = Field(None, ge=E.ADVANCED["steps"]["min"], le=E.ADVANCED["steps"]["max"])
+    escalate: StrictBool | None = None
+    split_retry: StrictBool | None = None
+
+
+class SharedSettings(BaseModel):
     language: str = Field("Urdu", pattern="^(Urdu|English)$")
     adapter: str = E.BASE_ONLY
     quality: str = "Final"
@@ -230,6 +257,13 @@ class RenderSettings(BaseModel):
     model: str = E.AUTO
     fallback: bool = True
     denoise: bool = True
+    advanced: Advanced | None = None
+
+    def adv(self): return self.advanced.model_dump(exclude_none=True) if self.advanced else None
+
+
+class RenderSettings(SharedSettings):
+    voice: str
 
 
 class GenerateBody(RenderSettings):
@@ -238,6 +272,40 @@ class GenerateBody(RenderSettings):
 
 class BatchBody(RenderSettings):
     scripts: str = Field(..., min_length=1, max_length=200000)
+
+
+LIM = E.MULTI_LIMITS
+
+
+class MultiLine(BaseModel):
+    voice: str
+    text: str = Field(..., min_length=1, max_length=LIM["line_chars"])
+
+
+class MultiBody(SharedSettings):
+    mode: Literal["simultaneous", "consecutive"]
+    voices: list[str] | None = Field(None, min_length=2, max_length=LIM["max_voices"])
+    text: str | None = Field(None, min_length=1, max_length=LIM["sim_text_chars"])
+    mix: bool = False
+    lines: list[MultiLine] | None = Field(None, min_length=1, max_length=LIM["max_lines"])
+    gap: float = Field(0.4, ge=0.0, le=3.0)
+
+    @model_validator(mode="after")
+    def _mode_fields(self):
+        if self.mode == "simultaneous":
+            if not self.voices: raise ValueError(f"simultaneous mode needs 'voices': a list of 2 to {E.MULTI_MAX_VOICES} saved voices")
+            if self.text is None or not self.text.strip(): raise ValueError("simultaneous mode needs 'text' (1 to 5000 characters)")
+            if len(set(self.voices)) != len(self.voices): raise ValueError("'voices' must not repeat a voice")
+            total = len(self.voices) * len(self.text)
+            if total > LIM["sim_total_chars"]:
+                raise ValueError(f"too much work: voices × text length must be at most {LIM['sim_total_chars']} characters "
+                                 f"(now {len(self.voices)} × {len(self.text)} = {total})")
+        else:
+            if not self.lines: raise ValueError(f"consecutive mode needs 'lines': 1 to {E.MULTI_MAX_LINES} items of {{voice, text}}")
+            total = sum(len(l.text) for l in self.lines)
+            if total > LIM["dialogue_total_chars"]:
+                raise ValueError(f"dialogue too long: all lines together must be at most {LIM['dialogue_total_chars']} characters (now {total})")
+        return self
 
 
 class RetakeBody(BaseModel):
@@ -307,9 +375,51 @@ class PronBody(BaseModel):
 
 
 # ═════════════ app ═════════════
+HOSTED_UI = "https://voice-cloner-ten.vercel.app"      # the public studio; it talks to the backend the user runs
+
+
+def default_origins():
+    """Browser origins allowed when VOICE_CLONER_CORS is not set: the local dev studio and the hosted studio
+    (VOICE_CLONER_UI replaces the hosted address, e.g. for your own Vercel deployment; an empty value leaves it out)."""
+    from .launch import origin_of
+    ui = os.environ.get("VOICE_CLONER_UI")
+    hosted = HOSTED_UI if ui is None else ""
+    if ui is not None and ui.strip():
+        try: hosted = origin_of(ui)
+        except ValueError:
+            hosted = HOSTED_UI
+            print(f"⚠️ VOICE_CLONER_UI={ui!r} is not an http(s) address (e.g. https://your-studio.vercel.app) — ignored; "
+                  f"allowing the default hosted studio {HOSTED_UI} instead.")
+    return ["http://localhost:3000", "http://127.0.0.1:3000"] + ([hosted] if hosted else [])
+
+
+class PrivateNetworkAccess:
+    """ASGI middleware: answer Chrome's Private Network Access preflight (a public https page calling localhost) with
+    ``Access-Control-Allow-Private-Network: true`` — only for an allowed origin."""
+
+    def __init__(self, app, origins=()):
+        self.app, self.allowed = app, set(origins)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "OPTIONS": return await self.app(scope, receive, send)
+        hdrs = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        if hdrs.get("access-control-request-private-network", "").lower() != "true" or hdrs.get("origin") not in self.allowed:
+            return await self.app(scope, receive, send)
+
+        async def send_pna(message):
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": list(message.get("headers", [])) + [(b"access-control-allow-private-network", b"true")]}
+            await send(message)
+        # CORSMiddleware answers the rest of the preflight. Newer Starlette refuses a private-network request it was not told
+        # to allow (and would allow it for every origin if told), so the request header is taken off for allowed origins only.
+        inner = {**scope, "headers": [(k, v) for k, v in scope.get("headers", []) if k.lower() != b"access-control-request-private-network"]}
+        return await self.app(inner, receive, send_pna)
+
+
 def create_app():
     app = FastAPI(title="Voice Cloner API", version=__version__)
-    origins = [o.strip() for o in os.environ.get("VOICE_CLONER_CORS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
+    env_cors = os.environ.get("VOICE_CLONER_CORS")
+    origins = [o.strip() for o in env_cors.split(",") if o.strip()] if env_cors is not None else default_origins()
     api_key = os.environ.get("VOICE_CLONER_API_KEY", "").strip()
     max_upload = int(float(os.environ.get("VOICE_CLONER_MAX_UPLOAD_MB", "300")) * 1024 * 1024)
     rate = int(os.environ.get("VOICE_CLONER_RATE", "120"))            # write requests per minute per client
@@ -356,6 +466,8 @@ def create_app():
 
     # CORS goes on last so it is the outermost layer: even a 401/429 reaches the browser as a readable error.
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+    # Outside CORS, so the PNA header is added to the preflight answer CORSMiddleware writes.
+    app.add_middleware(PrivateNetworkAccess, origins=origins)
 
     @app.get("/api/health")
     def health(): return {"ok": True, "auth_required": bool(api_key), "version": __version__}
@@ -367,7 +479,7 @@ def create_app():
                 "models": [{"label": k, "id": v["id"], "langs": list(v["langs"])} for k, v in E.MODELS.items()], "auto": E.AUTO,
                 "adapters": E.list_adapters(), "voices": E.list_voices(), "datasets": E.list_datasets(),
                 "quality": [k for k in E.QUALITY], "styles": {k: {"speed": v[0], "pause": v[1]} for k, v in E.STYLE.items()},
-                "train_presets": E.TRAIN_PRESETS, "base_adapter": E.BASE_ONLY,
+                "train_presets": E.TRAIN_PRESETS, "base_adapter": E.BASE_ONLY, "advanced": E.ADVANCED, "multi_limits": E.MULTI_LIMITS,
                 "busy": any(j.status in ("queued", "running") for j in JOBS.values())}
 
     @app.post("/api/selftest")
@@ -481,9 +593,39 @@ def create_app():
 
         def run(job):
             wav, _, _, _ = E.studio_generate(b.voice, None, "", b.text, b.language, b.adapter, q, b.denoise, b.speed, b.pause_scale,
-                                             b.model, b.fallback, progress=progress_cb(job))
+                                             b.model, b.fallback, progress=progress_cb(job), advanced=b.adv())
             return render_payload(wav)
         return {"job_id": submit("generate", run).id}
+
+    @app.post("/api/multi")
+    def multi(b: MultiBody):
+        q = resolve_choice(b.quality)
+        names = b.voices if b.mode == "simultaneous" else [l.voice for l in b.lines]
+        have = set(E.list_voices())
+        for n in names:
+            safe_id(n, "voice")
+            if n not in have: raise HTTPException(400, f"Unknown voice: {n}")
+        common = dict(language=b.language, adapter=b.adapter, quality=q, denoise=b.denoise, speed=b.speed, pause_scale=b.pause_scale,
+                      model=b.model, fallback=b.fallback, advanced=b.adv())
+
+        def run(job):
+            if b.mode == "simultaneous":
+                res = E.multi_simultaneous(b.voices, b.text, mix=b.mix, progress=progress_cb(job), **common)
+            else:
+                res = E.multi_consecutive([l.model_dump() for l in b.lines], gap=b.gap, progress=progress_cb(job), **common)
+            return multi_payload(res)
+        return {"job_id": submit("multi", run).id}
+
+    @app.get("/api/multi/{stamp}/{name}")
+    def multi_file(stamp: str, name: str):
+        safe_id(stamp, "id")
+        if not E.MULTI_FILE_RE.fullmatch(name): raise HTTPException(404, "No such file")
+        p = os.path.join(E.multi_dir(stamp), name)
+        if not os.path.isfile(p): raise HTTPException(404, "No such file")
+        ext = name.rsplit(".", 1)[1]
+        mime = {"wav": "audio/wav", "mp3": "audio/mpeg", "srt": "text/plain; charset=utf-8", "txt": "text/plain; charset=utf-8",
+                "zip": "application/zip"}[ext]
+        return FileResponse(p, media_type=mime, filename=name if ext not in ("wav", "mp3") else None)
 
     @app.post("/api/retake")
     def retake(b: RetakeBody):
@@ -520,7 +662,7 @@ def create_app():
 
         def run(job):
             zpath, summary = E.batch_render(b.scripts, None, b.voice, None, "", b.language, b.adapter, q, b.denoise, b.speed,
-                                            b.pause_scale, b.model, b.fallback, progress=progress_cb(job))
+                                            b.pause_scale, b.model, b.fallback, progress=progress_cb(job), advanced=b.adv())
             return {"zip": f"/api/downloads/{os.path.basename(zpath)}", "summary": summary}
         return {"job_id": submit("batch", run).id}
 

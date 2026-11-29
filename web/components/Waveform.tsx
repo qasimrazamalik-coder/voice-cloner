@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Part } from "@/lib/api";
-import { BADGE, cx } from "./ui";
+import { useT } from "@/lib/i18n";
+import { cx } from "./ui";
 
 const COLOR: Record<string, string> = { "🟢": "var(--color-accent)", "🟡": "var(--color-warn)", "🔴": "var(--color-bad)", "⚪": "var(--color-mute)" };
 const BINS = 640;
@@ -32,6 +33,7 @@ export default function Waveform({ src, parts, selected, onSelect }: { src: stri
   const [wave, setWave] = useState<{ bins: number[]; duration: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const [t, setT] = useState(0);
+  const { t: d } = useT();
 
   useEffect(() => {
     const ac = new AbortController(); setWave(null); setFailed(false);
@@ -59,15 +61,16 @@ export default function Waveform({ src, parts, selected, onSelect }: { src: stri
   const seek = (p: Part) => { onSelect(p.index); const a = audio.current; if (a && p.start != null) { a.currentTime = p.start; void a.play().catch(() => undefined); } };
 
   return (
-    <div>
+    // Time runs left to right in both interface languages.
+    <div dir="ltr">
       <div className="relative h-24 w-full overflow-hidden rounded-lg border border-line bg-raise" data-testid="waveform">
         <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-hidden />
-        {failed && <p className="absolute inset-0 grid place-items-center text-xs text-mute">Waveform unavailable — the audio player below still works.</p>}
+        {failed && <p className="absolute inset-0 grid place-items-center text-xs text-mute">{d.wave.unavailable}</p>}
         {dur > 0 && (
           <>
             {parts.map(p => p.start == null || p.end == null ? null : (
-              <button key={p.index} type="button" onClick={() => seek(p)} aria-label={`Part ${p.index}, ${BADGE[p.badge]}: ${p.text.slice(0, 40)}`} aria-pressed={selected === p.index}
-                title={`#${p.index} ${BADGE[p.badge]}`}
+              <button key={p.index} type="button" onClick={() => seek(p)} aria-label={d.wave.part(p.index, d.badge[p.badge] ?? p.badge, p.text.slice(0, 40))} aria-pressed={selected === p.index}
+                title={`#${p.index} ${d.badge[p.badge] ?? ""}`}
                 className={cx("absolute inset-y-0 border-x border-ink/40 transition hover:bg-text/10 focus-visible:bg-text/10", selected === p.index && "bg-text/15 ring-1 ring-inset ring-text/40")}
                 style={{ left: `${(p.start / dur) * 100}%`, width: `${((p.end - p.start) / dur) * 100}%`, borderTop: `3px solid ${COLOR[p.badge] ?? COLOR["⚪"]}` }} />
             ))}

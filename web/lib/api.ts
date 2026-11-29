@@ -27,7 +27,28 @@ export type Status = {
   adapters: string[]; voices: string[]; datasets: string[]; quality: string[];
   styles: Record<string, { speed: number; pause: number }>;
   train_presets: Record<string, unknown>; base_adapter: string; busy: boolean;
+  /** Fine-grained cloning controls (newer backends only). A null default means "follow the quality preset". */
+  advanced?: Record<string, AdvancedSpec>;
+  /** Multi-voice size limits (newer backends); see MULTI_LIMITS for the fallback. */
+  multi_limits?: Partial<MultiLimits>;
 };
+export type MultiLimits = { max_voices: number; sim_text_chars: number; sim_total_chars: number; max_lines: number; line_chars: number; dialogue_total_chars: number };
+export const MULTI_LIMITS: MultiLimits = { max_voices: 8, sim_text_chars: 5000, sim_total_chars: 40000, max_lines: 200, line_chars: 2000, dialogue_total_chars: 20000 };
+export type AdvancedSpec = {
+  min?: number; max?: number; default: number | boolean | null; type?: "bool" | "int" | "float" | string; label: string; help: string; step?: number;
+  /** What "Auto" resolves to for each quality preset label, when the backend says. */
+  by_quality?: Record<string, number>;
+};
+export type AdvancedValues = Record<string, number | boolean>;
+
+// ---- Multi-voice ----
+export type MultiFiles = { wav: string; mp3?: string };
+export type MultiTake = { voice: string; files: MultiFiles; sim: number | null; err: number | null; badge: string; duration: number | null };
+export type MultiLine = { index: number; voice: string; text: string; sim: number | null; err: number | null; badge: string; start: number; end: number; file: string };
+export type MultiSimResult = { mode: "simultaneous"; stamp: string; takes: MultiTake[]; mix: MultiFiles | null; zip: string };
+export type MultiSeqResult = { mode: "consecutive"; stamp: string; lines: MultiLine[]; files: { wav: string; mp3?: string; srt?: string; txt?: string }; zip: string };
+export type MultiResult = MultiSimResult | MultiSeqResult;
+export type Health = { ok: boolean; auth_required: boolean; version: string };
 export type Part = {
   index: number; start: number | null; end: number | null; text: string; spoken: string; sim: number | null; err: number | null;
   badge: string; model: string; heard: string | null;
@@ -77,11 +98,28 @@ export function asset(path: string): string {
   return `${apiBase()}${path}${path.includes("?") ? "&" : "?"}${q}`;
 }
 
+/** FastAPI error body → readable text. A 422 carries a list of {loc, msg}; show "field: problem" per item instead of raw JSON. */
+export function detailMessage(j: { detail?: unknown }): string {
+  const d = j?.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map(e => {
+    const it = e as { loc?: (string | number)[]; msg?: string };
+    const where = (it.loc ?? []).filter(x => x !== "body").join(" › ");
+    return `${where ? `${where}: ` : ""}${(it.msg ?? JSON.stringify(e)).replace(/^Value error, /, "")}`;
+  }).join("; ");
+  return JSON.stringify(d ?? j);
+}
+
+/** An HTTP error from the API: `status` is the code (401 = API key missing or wrong), `message` the server's readable reason. */
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); this.name = "ApiError"; }
+}
+
 async function parse<T>(r: Response): Promise<T> {
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
-    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j); } catch { /* keep status text */ }
-    throw new Error(msg);
+    try { msg = detailMessage(await r.json()); } catch { /* keep status text */ }
+    throw new ApiError(r.status, msg);
   }
   return r.json() as Promise<T>;
 }
@@ -113,15 +151,19 @@ export type ClipFlags = { total: number; flagged: number; clips: { id: string; d
 export type Estimate = { data_minutes: number; clips: number; warnings: string[]; sec_per_step: number | null; eta_minutes: number | null; eta_note: string };
 export type AdapterInfo = { name: string; base_model: string; exported: string | null; size_mb: number; training: Record<string, unknown> | null };
 
-export const DOCS_URL = "https://github.com/qasimrazamalik-coder/voice-cloner/tree/main/docs";
+export const REPO_URL = "https://github.com/qasimrazamalik-coder/voice-cloner";
+export const COLAB_URL = "https://colab.research.google.com/github/qasimrazamalik-coder/voice-cloner/blob/main/notebooks/Voice_Cloner_Colab.ipynb";
+/** True once this browser has a backend address saved (Settings or a connect link). */
+export const hasSavedApi = (): boolean => { try { return !!localStorage.getItem(API_KEY_URL); } catch { return false; } };
+export const DOCS_URL ="https://github.com/qasimrazamalik-coder/voice-cloner/tree/main/docs";
 
 /** POST a JSON body and read a Server-Sent Events reply (fetch, not EventSource, because EventSource can't POST). Each `data:` line is parsed as JSON. */
 export async function streamSSE<E>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
   const r = await fetch(apiBase() + path, { method: "POST", signal, headers: headers({ "Content-Type": "application/json", Accept: "text/event-stream" }), body: JSON.stringify(body) });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
-    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j); } catch { /* keep status text */ }
-    throw new Error(msg);
+    try { msg = detailMessage(await r.json()); } catch { /* keep status text */ }
+    throw new ApiError(r.status, msg);
   }
   if (!r.body) throw new Error("The API sent no stream.");
   const reader = r.body.getReader(), dec = new TextDecoder();

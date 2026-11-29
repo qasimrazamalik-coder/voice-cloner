@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { send, upload } from "@/lib/api";
 import { PcmPlayer } from "@/lib/pcm";
 import { useApp } from "@/lib/store";
+import { show, useT } from "@/lib/i18n";
 import { useJob } from "@/lib/useJob";
 import VoiceBar from "@/components/VoiceBar";
 import { Button, Card, ErrorBox, Field, Select, Toggle, cx } from "@/components/ui";
 
 export default function Live() {
   const { status, s } = useApp();
+  const { t } = useT(); const x = t.live;
   const player = useRef<PcmPlayer>(new PcmPlayer());
   const [text, setText] = useState("");
   const [fast, setFast] = useState(true);
@@ -45,7 +47,7 @@ export default function Live() {
         void speak.start(() => upload("/api/live/speak", form));
       };
       mr.start(); setRec(mr);
-    } catch (e) { setMicErr(e instanceof Error ? e.message : "Microphone unavailable"); }
+    } catch (e) { setMicErr(e instanceof Error ? e.message : x.micUnavailable); }
   };
   const stopRec = () => { rec?.stop(); setRec(null); };
 
@@ -53,30 +55,30 @@ export default function Live() {
     <>
       <VoiceBar />
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Text → voice" hint="Audio starts playing as soon as the first sentence is ready.">
+        <Card title={x.textTitle} hint={x.textHint}>
           <textarea value={text} onChange={e => setText(e.target.value)} dir={urdu ? "rtl" : "ltr"} rows={6}
-            className={cx("w-full rounded-lg border border-line bg-raise p-3", urdu && "urdu")} placeholder={urdu ? "کچھ لکھیں…" : "Type something to speak…"} />
+            className={cx("w-full rounded-lg border border-line bg-raise p-3", urdu && "urdu")} placeholder={urdu ? x.phUr : x.phEn} />
           <div className="mt-4 flex flex-wrap items-center gap-4">
-            <Button onClick={go} disabled={!s.voice || !text.trim() || say.running || speak.running}>{say.running ? "Streaming…" : "Speak"}</Button>
-            <Toggle checked={fast} onChange={setFast} label="Fast (one sentence at a time)" />
+            <Button onClick={go} disabled={!s.voice || !text.trim() || say.running || speak.running}>{say.running ? x.streaming : x.speak}</Button>
+            <Toggle checked={fast} onChange={setFast} label={x.fast} />
           </div>
           <div className="mt-3"><ErrorBox message={say.error} /></div>
         </Card>
 
-        <Card title="Your speech → cloned voice" hint="Speak, stop, and hear it back in the selected voice. Pick English output to translate.">
+        <Card title={x.speechTitle} hint={x.speechHint}>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="You speak"><Select value={inLang} onChange={e => setInLang(e.target.value)}><option>Auto</option><option>Urdu</option><option>English</option></Select></Field>
-            <Field label="Output"><Select value={outMode} onChange={e => setOutMode(e.target.value)}><option>Same language</option><option>English (translated)</option></Select></Field>
+            <Field label={x.youSpeak}><Select value={inLang} onChange={e => setInLang(e.target.value)}>{["Auto", "Urdu", "English"].map(l => <option key={l} value={l}>{show(t.lang, l)}</option>)}</Select></Field>
+            <Field label={x.output}><Select value={outMode} onChange={e => setOutMode(e.target.value)}><option value="Same language">{x.same}</option><option value="English (translated)">{x.translated}</option></Select></Field>
           </div>
           <div className="mt-4">
-            {rec ? <Button variant="danger" onClick={stopRec}>■ Stop and convert</Button>
-                 : <Button onClick={() => void startRec()} disabled={!s.voice || speak.running || say.running}>{speak.running ? "Converting…" : "● Record"}</Button>}
+            {rec ? <Button variant="danger" onClick={stopRec}>{x.stop}</Button>
+                 : <Button onClick={() => void startRec()} disabled={!s.voice || speak.running || say.running}>{speak.running ? x.converting : x.record}</Button>}
           </div>
           {speak.heard && <p dir="auto" className="urdu mt-4 rounded-lg border border-line bg-raise p-3 text-sm">{speak.heard}</p>}
           <div className="mt-3 space-y-2"><ErrorBox message={speak.error ?? micErr} /></div>
         </Card>
       </div>
-      {dl && <a href={dl} download="live.wav" className="text-sm text-accent underline">Download what you just heard (WAV)</a>}
+      {dl && <a href={dl} download="live.wav" className="text-sm text-accent underline">{x.download}</a>}
     </>
   );
 }

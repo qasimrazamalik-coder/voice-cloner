@@ -1,19 +1,20 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DICTS, Dict, useT } from "./i18n";
 
 export type RecState = "idle" | "asking" | "recording";
 export type Recording = { blob: Blob; seconds: number; ext: string };
 
 /** Says in plain words what went wrong with the microphone and what to do about it. */
-export function micErrorMessage(e: unknown): string {
+export function micErrorMessage(e: unknown, r: Dict["recorder"] = DICTS.en.recorder): string {
   const name = e instanceof DOMException ? e.name : "";
-  if (typeof window !== "undefined" && !window.isSecureContext) return "The browser only allows the microphone on https pages or on localhost. Open this app from http://localhost:3000 or use https.";
-  if (typeof navigator !== "undefined" && !navigator.mediaDevices?.getUserMedia) return "This browser can't record audio. Try a recent Chrome, Edge, Firefox or Safari, or upload a file instead.";
-  if (typeof MediaRecorder === "undefined") return "This browser can't record audio. Try a recent Chrome, Edge, Firefox or Safari, or upload a file instead.";
-  if (name === "NotAllowedError" || name === "SecurityError") return "Microphone access is blocked. Click the lock or camera icon in the address bar, allow the microphone for this site, then try again.";
-  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Plug one in or check your system sound settings, then try again.";
-  if (name === "NotReadableError" || name === "AbortError") return "The microphone is in use by another app or tab. Close it and try again.";
-  return e instanceof Error && e.message ? `Recording failed: ${e.message}` : "Recording failed. Try again, or upload a file instead.";
+  if (typeof window !== "undefined" && !window.isSecureContext) return r.insecure;
+  if (typeof navigator !== "undefined" && !navigator.mediaDevices?.getUserMedia) return r.unsupported;
+  if (typeof MediaRecorder === "undefined") return r.unsupported;
+  if (name === "NotAllowedError" || name === "SecurityError") return r.blocked;
+  if (name === "NotFoundError" || name === "OverconstrainedError") return r.notFound;
+  if (name === "NotReadableError" || name === "AbortError") return r.busy;
+  return e instanceof Error && e.message ? r.failedWith(e.message) : r.failed;
 }
 
 const pickMime = () => ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find(t => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(t)) ?? "";
@@ -26,6 +27,7 @@ export function useRecorder(capSeconds: number, onFinish: (r: Recording) => void
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [capped, setCapped] = useState(false);
+  const { t } = useT(); const tr = useRef(t); tr.current = t;
   const rec = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const actx = useRef<AudioContext | null>(null);
@@ -48,7 +50,7 @@ export function useRecorder(capSeconds: number, onFinish: (r: Recording) => void
 
   const start = useCallback(async () => {
     setError(null); setCapped(false); setElapsed(0); cancelled.current = false;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined" || !window.isSecureContext) { setError(micErrorMessage(null)); return; }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined" || !window.isSecureContext) { setError(micErrorMessage(null, tr.current.recorder)); return; }
     setState("asking");
     try {
       const ms = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
@@ -82,7 +84,7 @@ export function useRecorder(capSeconds: number, onFinish: (r: Recording) => void
         if (s >= capSeconds) { setCapped(true); stop(); }
       }, 80);
     } catch (e) {
-      cleanup(); setState("idle"); setError(micErrorMessage(e));
+      cleanup(); setState("idle"); setError(micErrorMessage(e, tr.current.recorder));
     }
   }, [capSeconds, cleanup, stop]);
 
